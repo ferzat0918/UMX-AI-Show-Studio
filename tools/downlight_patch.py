@@ -82,6 +82,8 @@ def validate(data: dict) -> None:
     require(data["schema"] == "umx.downlights.zt.v1" and data["show"] == "ZT"
             and data["group_id"] == GROUP_ID and data["group_name"] == "射灯", "错误的控台工程或组")
     require((data["width"], data["height"]) == (5, 4), "控台灯组尺寸有变")
+    require(data["physical_shape"] == {"rows": 4, "columns": 5, "source": "owner"},
+            "实灯排数或列数与现场确认值不符")
     require(data["channel_functions"] is None, "未取得灯库，不能认定通道功能")
     fixtures = data["fixtures"]
     require(len(fixtures) == len(NUMBERS), "未读齐 20 盏灯")
@@ -101,6 +103,8 @@ def validate(data: dict) -> None:
     for key in ("titan_id", "start", "handle_index"):
         require(len({f[key] for f in fixtures}) == 20, f"{key} 重复")
     ordered = sorted(fixtures, key=lambda f: f["number"])
+    require([f["titan_id"] for f in ordered] == [2519, *range(2521, 2540)],
+            "灯具 ID 与已核对的 ZT 记录不符")
     require([f["start"] for f in ordered] == list(range(300, 453, 8)), "地址跳号、错位或配接有变")
 
 
@@ -110,6 +114,27 @@ def serialize(data: dict) -> str:
 
 def digest(data: dict) -> str:
     return hashlib.sha256(serialize(data).encode("utf-8")).hexdigest()
+
+
+def recorded_positions(data: dict, record: dict) -> dict[tuple[int, int], int]:
+    """Read only explicitly recorded (row, column) → fixture number pairs, screen in front."""
+    validate(data)
+    require(record.get("schema") == "umx.zt.observations.v1"
+            and record.get("patch_sha256") == digest(data), "实灯记录与当前配接版本不符")
+    items = record.get("observations")
+    require(isinstance(items, list) and len(items) <= len(NUMBERS), "实灯记录格式错误")
+    seen = set()
+    positions = {}
+    for item in items:
+        require(isinstance(item, dict), "实灯记录项格式错误")
+        n, r, c = (item.get(key) for key in ("number", "row", "col"))
+        require(all(type(value) is int for value in (n, r, c)), "灯号和位置需要整数")
+        require(n in NUMBERS and 1 <= r <= data["height"] and 1 <= c <= data["width"],
+                "实灯位置或灯号越界")
+        require(n not in seen and (r, c) not in positions, "实灯位置或灯号重复")
+        seen.add(n)
+        positions[r, c] = n
+    return positions
 
 
 def table(data: dict) -> bytes:
@@ -139,10 +164,12 @@ def render(template: str, data: dict) -> str:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--snapshot", type=Path, help="已保存的 handles.json、spot-group.json 和 fixture-*.json")
+    p.add_argument("--observations", type=Path, help="校验核对图导出的实灯记录，不修改原配接表")
     p.add_argument("--write", action="store_true", help="用已校验的数据更新本地 JSON、CSV 和离线核对图")
     args = p.parse_args()
     data = import_snapshot(args.snapshot) if args.snapshot else read_json(PATCH)
     validate(data)
+    positions = recorded_positions(data, read_json(args.observations)) if args.observations else {}
     outputs = {
         PATCH: (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode(),
         TABLE: table(data),
@@ -153,7 +180,7 @@ def main() -> None:
             path.write_bytes(content)
         else:
             require(path.read_bytes() == content, f"{path.name} 与配接记录不一致")
-    print(f"已核对 {len(data['fixtures'])} 盏灯的控台配接，实灯位置待核。SHA-256 {digest(data)}")
+    print(f"已核对 {len(data['fixtures'])} 盏灯的控台配接，载入 {len(positions)} 条实灯位置记录。SHA-256 {digest(data)}")
 
 
 if __name__ == "__main__":
