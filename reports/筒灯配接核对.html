@@ -62,6 +62,17 @@ dd {font:14px/1.4 var(--mono)}
 #start {font-size:19px}
 .note {align-items:flex-start;gap:9px;line-height:1.65}
 .note svg {color:var(--amber);margin-top:2px}
+.printOnly {display:none}
+@media screen {
+ .realMap {order:3;grid-column:1/-1;padding-block:13px}
+ #actual[open] .grid {padding-bottom:7px}
+}
+#actual {margin:0;padding:0;border:0}
+#actual[open] .subhead {margin-top:16px}
+#actual summary {color:var(--muted)}
+.realCell {min-height:50px;border:1px dashed #39434d;border-radius:6px;display:grid;place-items:center;color:#93a1b3;font:12px var(--mono)}
+.realCell.filled {border:1px solid #396f66;color:#64d9c0;background:#132925;font-size:18px}
+.realCell:not(.filled)::before {content:"待核"}
 .progress {font:12px var(--mono);color:var(--amber)}
 .position {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 9px}
 select {width:100%;margin-top:4px}
@@ -114,8 +125,20 @@ footer span:last-child {font-family:var(--mono)}
  :root{color-scheme:light;--box:#fff;--ink:#111;--line:#aaa;--muted:#333;--green:#111;--bg:#fff}
  main,header>div{padding:0}
  header>div {height:32px}
- .controls,aside,.tag,.tile .dot,.legend,footer,.noteBlock {display:none}
- .intro {margin:8px 0}.workspace {display:block}.panel{padding:8px}
+ .controls,aside,.tag,.tile .dot,.legend,footer,.noteBlock,#actual summary,.workspace hr,.workspace .note {display:none}
+ .intro {margin:8px 0}.workspace {grid-template-columns:1fr 1fr;gap:10px}.panel{padding:8px}
+ .printOnly {display:block}
+ .printNote {font-size:11px;margin:7px 0}
+ .realMap,#actual[open] .subhead {margin:0 0 4px}
+ .realCell {min-height:0;border:1px solid #aaa;border-radius:6px;background:white}
+ .realCell:not(.filled)::before {content:""}
+ .workspace .grid {grid-template-rows:14px repeat(4,38px)}
+ .workspace .subhead {min-height:24px}
+ #actual .filled {color:#111;background:white}
+ .workspace h2 {font-size:14px}
+ #ledger summary {list-style:none}
+ .placeholder {display:none}
+ td:nth-last-child(-n+2) {border-left:1px solid #ccc}
  .tile,.tile[aria-pressed=true],.tile:hover {border:1px solid #aaa;color:#111;background:#fff;box-shadow:none;padding:3px;gap:1px}
  .tile small{color:#222}.tile strong {font-size:15px}.grid{gap:4px}
  h1{font-size:20px}.subhead{margin-bottom:4px}details{margin-top:6px;padding:6px 0}
@@ -155,6 +178,13 @@ footer span:last-child {font-family:var(--mono)}
         <span>图中行列沿用控台坐标。大屏方向、左右顺序和逐灯对应仍需现场核对。点击灯号只查看资料。</span>
       </div>
     </section>
+    <section class="panel realMap">
+      <details id="actual">
+        <summary>查看实灯位置图 <span class="minor">仅显示手动记录的位置</span></summary>
+        <div class="row subhead"><h2>实灯位置图</h2><span class="minor">大屏在上方</span></div>
+        <div class="grid" id="actualGrid" aria-label="实灯位置，第一排靠近大屏"></div>
+      </details>
+    </section>
     <aside class="panel">
       <section>
         <div class="row"><h2>灯号 <span id="selectedNumber"></span></h2>
@@ -182,6 +212,7 @@ footer span:last-child {font-family:var(--mono)}
       </section>
     </aside>
   </div>
+  <p class="printOnly printNote">左图为控台坐标，未核实与现场的对应方向。面向大屏，近屏为第 1 排，最左为第 1 列。在右图按实际亮灯位置填写灯号。</p>
   <details id="ledger">
     <summary>全部配接记录 <span class="minor">按灯号排序 · 20 盏</span></summary>
     <div class="scroll">
@@ -191,6 +222,7 @@ footer span:last-child {font-family:var(--mono)}
       </table>
     </div>
   </details>
+  <div class="printOnly printNote">配接快照 2026-12-15　　 实灯核对日期 ____________________　　 核对人 ____________________</div>
   <div class="noteBlock">
     <p class="minor">配接依据为 ZT 工程的射灯组、灯具窗口和 20 条单灯记录。控台编号和地址均按 1 起算，原始字段按 0 起算。相邻起址间隔不能证明 8 个通道各自的功能。</p>
     <p class="minor">现场确认共有 4 排 5 列。0826 图纸包含 36 个暗藏射灯符号，未见逐灯地址标注，未用于分配实灯位置。</p>
@@ -220,11 +252,11 @@ populate(row,patch.height);
 populate(col,patch.width);
 byId("fingerprint").textContent = "SHA-256  " + patch.digest.slice(0,16);
 
-function axis(text) {
+function axis(text,target="grid") {
   const label = document.createElement("span");
   label.className = "axis";
   label.textContent = text;
-  byId("grid").append(label);
+  byId(target).append(label);
 }
 function buildGrid() {
   axis("");
@@ -269,6 +301,24 @@ function choose(index) {
   byId("remove").disabled = !entry;
   notify(dirty ? "记录已更改，离开前请保存。" : "记录只存于本页，离开前请保存。");
 }
+function renderPhysicalMap() {
+  const grid = byId("actualGrid");
+  grid.replaceChildren();
+  axis("","actualGrid");
+  for (let c=1;c<=patch.width;c++) axis(c,"actualGrid");
+  const occupied = new Map(Array.from(records,([n,p])=>[p.row + "/" + p.col,n]));
+  for (let r=1;r<=patch.height;r++) {
+    axis(r,"actualGrid");
+    for (let c=1;c<=patch.width;c++) {
+      const n = occupied.get(r + "/" + c);
+      const slot = document.createElement("span");
+      slot.className = "realCell" + (n ? " filled" : "");
+      slot.textContent = n ?? "";
+      slot.setAttribute("aria-label",r + " 排 " + c + " 列" + (n ? " 灯号 " + n : " 待核"));
+      grid.append(slot);
+    }
+  }
+}
 function refresh() {
   const body = byId("rows");
   body.replaceChildren();
@@ -276,7 +326,15 @@ function refresh() {
     const entry = records.get(f.number);
     const tr = body.insertRow();
     for (const value of [f.number,point(f),f.titan_id,coord(f),f.handle_index,entry?.row ?? "—",entry?.col ?? "—"]) {
-      tr.insertCell().textContent = value;
+      const cell = tr.insertCell();
+      if (value==="—") {
+        const dash = document.createElement("span");
+        dash.className = "placeholder";
+        dash.textContent = "—";
+        cell.append(dash);
+      } else {
+        cell.textContent = value;
+      }
     }
     const tile = tiles.get(f.number);
     tile.classList.toggle("done",!!entry);
@@ -285,6 +343,7 @@ function refresh() {
     tile.title = coord(f) + " · " + status;
   }
   byId("progress").textContent = records.size + " / " + lights.length;
+  renderPhysicalMap();
   choose(selected);
 }
 function validateEntry(current, number, r, c) {
@@ -366,9 +425,10 @@ byId("csv").onclick = () => {
   download("筒灯配接核对.csv","\uFEFF"+rows.map(r=>r.join(",")).join("\n")+"\n","text/csv;charset=utf-8");
 };
 window.addEventListener("beforeunload",e=>{ if(dirty) {e.preventDefault();e.returnValue=true;} });
-let wasOpen = false;
-window.addEventListener("beforeprint",()=>{ wasOpen=byId("ledger").open;byId("ledger").open=true; });
-window.addEventListener("afterprint",()=>{ byId("ledger").open=wasOpen; });
+const sheets = [byId("ledger"),byId("actual")];
+let wasOpen = [];
+window.addEventListener("beforeprint",()=>{ wasOpen=sheets.map(s=>s.open);for (const sheet of sheets) sheet.open=true; });
+window.addEventListener("afterprint",()=>{ sheets.forEach((sheet,i)=>{sheet.open=wasOpen[i];}); });
 buildGrid();
 refresh();
 </script>
