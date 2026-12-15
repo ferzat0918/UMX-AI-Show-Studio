@@ -332,7 +332,7 @@ namespace UmxLiveShowAgent {
         private const int ARTNET_PORT = 6454;
 
         private const double FRAME_PERIOD_MS = 30.0; // Matches H807SA <frametime value="30"/> (33.33 fps)
-        private const int DARK_CUTOFF = 6;           // Maps 0.02 (5/255) shader floor to true 0 black
+        private const int DARK_CUTOFF = 0;           // Preserve dim cues before gamma, brightness and white balance.
         private const double WHITE_BALANCE = 0.62;   // Optical balance for high-efficacy W LED die
 
         // Exact MADRIX <fullframes value="0"/> patched DMX lengths per wire universe (from 展厅.msz)
