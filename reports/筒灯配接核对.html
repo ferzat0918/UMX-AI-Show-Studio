@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<title>筒灯配接核对 · UMX Show Studio</title>
+<style>
+:root {color-scheme:dark;--bg:#0a0d11;--box:#12161c;--line:#2a313a;--ink:#f3f5f8;--muted:#a0acba;--green:#d5f94d;--amber:#ffbd72;--mono:ui-monospace,"SFMono-Regular",Menlo,monospace}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main,header>div {max-width:1240px;margin:auto;padding:0 36px}
+header {border-bottom:1px solid var(--line)}
+header>div,.row,.brand,.nav,.controls,.legend,.note,footer {display:flex;align-items:center;gap:12px}
+header>div,.row,footer {justify-content:space-between}
+header>div {height:66px}
+.brand {font:700 13px var(--mono);letter-spacing:.06em}
+.brand b {font:bold italic 24px/1 Arial;letter-spacing:-.06em;color:var(--green)}
+.brand span {border-left:1px solid #424951;padding-left:14px}
+.local {font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}
+svg {flex:none;vertical-align:middle}
+.eyebrow,label,.minor,dt,.legend,.note,footer {color:var(--muted);font-size:12px}
+.eyebrow {font:12px/1.3 var(--mono);letter-spacing:.09em}
+h1,h2,p,dl,dd {margin:0}
+h1 {font-size:30px;font-weight:650;letter-spacing:.04em;margin:4px 0}
+h2 {font-size:17px}
+.intro {margin:30px 0 23px;align-items:end;flex-wrap:wrap}
+.intro p {color:var(--muted);font-size:13px}
+.intro p b {color:var(--ink);font-family:var(--mono)}
+.controls {gap:8px;flex-wrap:wrap}
+button,select,.button {border:1px solid #343d48;background:#191f27;border-radius:7px;color:var(--ink);cursor:pointer;padding:9px 13px;font:inherit;font-size:13px;line-height:1.4}
+button:hover:not(:disabled),.button:hover,select:hover {border-color:#8997a8;background:#232b35}
+button:disabled {opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible,.button:focus-within {outline:2px solid var(--green);outline-offset:3px}
+button.action {background:var(--green);color:#151906;font-weight:650;border-color:var(--green)}
+button.action:hover:not(:disabled) {background:#e7ff95}
+button svg {margin:-2px 6px 0 0}
+.workspace {display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:18px}
+.panel {border-radius:14px;background:var(--box);border:1px solid var(--line);padding:21px 23px}
+.subhead {margin-bottom:16px}
+.tag {border:1px solid #3b4532;border-radius:6px;padding:4px 8px;color:var(--green);background:#21291b;font:12px var(--mono)}
+.grid {display:grid;grid-template-columns:22px repeat(5,minmax(0,1fr));gap:10px}
+.axis {color:#8995a3;display:grid;place-content:center;font:12px var(--mono)}
+.tile {position:relative;padding:12px 4px;border:1px solid #303943;background:#1a212a;color:#f3f5f8;border-radius:10px;font-family:var(--mono);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:4px}
+.tile strong {font-size:24px;line-height:1.12;letter-spacing:.02em}
+.tile small {font:12px/1.2 var(--mono);color:#a9b7c7}
+.tile .dot {height:7px;width:7px;border-radius:50%;background:#667485;position:absolute;top:11px;right:11px}
+.tile.done .dot {background:#64d9c0}
+.tile[aria-pressed=true],.tile[aria-pressed=true]:hover {background:#242d18;border-color:var(--green);box-shadow:inset 0 0 0 .5px var(--green)}
+.tile[aria-pressed=true] strong,.tile[aria-pressed=true] small {color:var(--green)}
+.legend {margin-top:19px;gap:18px;flex-wrap:wrap}
+.legend i {display:inline-block;border-radius:50%;background:#667485;width:7px;height:7px;margin-right:6px;vertical-align:1px}
+.legend .mint {background:#64d9c0}
+.legend b {color:var(--ink);font-weight:500}
+.legend>span:last-child {margin-left:auto}
+hr {border:none;border-top:1px solid var(--line);margin:17px 0}
+.nav {gap:6px}
+.nav button {font:18px/1 var(--mono);padding:5px 10px}
+#selectedNumber {color:var(--green);font:600 23px var(--mono)}
+dl>div {display:flex;align-items:baseline;justify-content:space-between;margin-top:8px}
+dd {font:14px/1.4 var(--mono)}
+#start {font-size:19px}
+.note {align-items:flex-start;gap:9px;line-height:1.65}
+.note svg {color:var(--amber);margin-top:2px}
+.progress {font:12px var(--mono);color:var(--amber)}
+.position {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 9px}
+select {width:100%;margin-top:4px}
+#save {flex:1}
+#message {font-size:12px;color:var(--muted);margin-top:8px;min-height:19px}
+#message.error {color:var(--amber)}
+#message.success {color:#64d9c0}
+#file {position:absolute;width:1px;height:1px;opacity:0}
+details {margin-top:18px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:14px 0}
+summary {cursor:pointer;font-size:13px;font-weight:600}
+summary .minor {font-weight:400;margin-left:8px}
+.scroll {overflow-x:auto}
+table {border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums;width:100%;margin-top:12px;text-align:left}
+th,td {border-bottom:1px solid var(--line);padding:9px 14px;font:13px var(--mono)}
+th {color:var(--muted);background:var(--box);font-family:inherit}
+.noteBlock {margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
+footer {padding:20px 0 28px;gap:8px;flex-wrap:wrap}
+footer span:last-child {font-family:var(--mono)}
+@media(max-width:1000px){
+ main,header>div {padding:0 20px}
+ .workspace {grid-template-columns:minmax(0,1fr) 280px;gap:12px}
+ .grid {gap:7px}.panel{padding:15px}.tile .dot{right:6px;top:7px}
+ .tile strong{font-size:21px}.tile small {font-size:11px}
+}
+@media(max-width:820px){
+ .workspace,.noteBlock{grid-template-columns:1fr}
+ .workspace {gap:14px} .intro {margin:20px 0 16px}
+ .panel{padding:18px}
+ aside {display:grid;grid-template-columns:1fr 1fr;gap:22px}aside hr {display:none}
+}
+@media(max-width:540px){
+ main,header>div{padding:0 13px}
+ header>div{height:52px}.brand span{font-size:10px;padding-left:8px}.brand{gap:8px}
+ .intro{gap:13px}.controls{gap:6px}
+ h1{font-size:25px}h2{font-size:15px}
+ .panel{padding:14px 12px}
+ .grid{grid-template-columns:13px repeat(5,minmax(0,1fr));gap:5px}
+ .tile{border-radius:7px;padding:13px 0 8px}
+ .tile strong{font-size:19px}.tile small{font-size:10px}
+ .tile .dot{width:5px;height:5px;right:5px;top:5px}
+ .tag{font-size:11px}
+ .legend{gap:6px 12px;margin-top:12px}
+ .legend>span:last-child{margin-left:0}
+ .controls button,.controls .button {padding:8px 10px;font-size:12px}
+ aside{display:block} aside hr {display:block}.noteBlock{gap:12px}
+ .local{font-size:11px}
+}
+@media print {
+ @page{size:A4 portrait;margin:11mm}
+ :root{color-scheme:light;--box:#fff;--ink:#111;--line:#aaa;--muted:#333;--green:#111;--bg:#fff}
+ main,header>div{padding:0}
+ header>div {height:32px}
+ .controls,aside,.tag,.tile .dot,.legend,footer,.noteBlock {display:none}
+ .intro {margin:8px 0}.workspace {display:block}.panel{padding:8px}
+ .tile,.tile[aria-pressed=true],.tile:hover {border:1px solid #aaa;color:#111;background:#fff;box-shadow:none;padding:3px;gap:1px}
+ .tile small{color:#222}.tile strong {font-size:15px}.grid{gap:4px}
+ h1{font-size:20px}.subhead{margin-bottom:4px}details{margin-top:6px;padding:6px 0}
+ th,td{font-size:11px;padding:5px 7px}tr{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="brand"><b>UMX</b><span>SHOW STUDIO</span></div>
+  <span class="local"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>离线核对 · 无现场输出</span>
+</div></header>
+<main>
+  <div class="row intro">
+    <div>
+      <div class="eyebrow">TITAN &nbsp; / &nbsp; ZT &nbsp; / &nbsp; GROUP 4620</div>
+      <h1>筒灯配接核对</h1>
+      <p><b>20</b> 盏 &nbsp; · &nbsp; <b>4 × 5</b> &nbsp; · &nbsp; DMX 第 <b>1</b> 线 &nbsp; · &nbsp; 相邻起址间隔 <b>8</b></p>
+    </div>
+    <div class="controls">
+      <label class="button">读入记录<input type="file" id="file" accept=".json,application/json"></label>
+      <button id="export">保存记录</button>
+      <button class="action" id="csv"><svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>导出表格</button>
+    </div>
+  </div>
+  <div class="workspace">
+    <section class="panel">
+      <div class="row subhead"><h2>控台灯位图</h2><span class="tag">20 / 20 已核配接</span></div>
+      <div class="grid" id="grid" role="group" aria-label="控台灯位，点击查看地址"></div>
+      <div class="legend">
+        <span><i></i>实灯待核</span><span><i class="mint"></i>已记位置</span>
+        <span><b>上方</b> 灯号 &nbsp; <b>下方</b> DMX 起址</span>
+      </div>
+      <hr>
+      <div class="note">
+        <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none"><circle cx="10" cy="10" r="8"/><path d="M10 5v6m0 2v2"/></svg>
+        <span>图中行列沿用控台坐标。大屏方向、左右顺序和逐灯对应仍需现场核对。点击灯号只查看资料。</span>
+      </div>
+    </section>
+    <aside class="panel">
+      <section>
+        <div class="row"><h2>灯号 <span id="selectedNumber"></span></h2>
+          <div class="nav"><button id="prev" aria-label="上一个灯号">‹</button><button id="next" aria-label="下一个灯号">›</button></div>
+        </div>
+        <dl>
+          <div><dt>DMX 起址</dt><dd id="start"></dd></div>
+          <div><dt>控台坐标</dt><dd id="cell"></dd></div>
+          <div><dt>Titan ID</dt><dd id="titan"></dd></div>
+          <div><dt>灯具窗口索引</dt><dd id="handle"></dd></div>
+          <div><dt>型号 / 模式 ID</dt><dd id="profile"></dd></div>
+          <div><dt>原始 Universe / Address</dt><dd id="raw"></dd></div>
+        </dl>
+      </section>
+      <hr>
+      <section>
+        <div class="row"><h2>实灯位置</h2><span id="progress" class="progress"></span></div>
+        <p class="minor" style="margin-top:6px">面向大屏，从近屏往后数排，从左往右数列。确认亮灯位置后再填写。</p>
+        <div class="position">
+          <label>排<select id="physicalRow"></select></label>
+          <label>列<select id="physicalCol"></select></label>
+        </div>
+        <div class="controls"><button id="save">记录位置</button><button id="remove">清除本盏</button></div>
+        <div role="status" id="message">记录只存于本页，离开前请保存。</div>
+      </section>
+    </aside>
+  </div>
+  <details id="ledger">
+    <summary>全部配接记录 <span class="minor">按灯号排序 · 20 盏</span></summary>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>灯号</th><th>DMX 起址</th><th>Titan ID</th><th>控台行列</th><th>窗口索引</th><th>实灯排</th><th>实灯列</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </details>
+  <div class="noteBlock">
+    <p class="minor">配接依据为 ZT 工程的射灯组、灯具窗口和 20 条单灯记录。控台编号和地址均按 1 起算，原始字段按 0 起算。相邻起址间隔不能证明 8 个通道各自的功能。</p>
+    <p class="minor">现场确认共有 4 排 5 列。0826 图纸包含 36 个暗藏射灯符号，未见逐灯地址标注，未用于分配实灯位置。</p>
+  </div>
+  <footer><span>UMX 展厅 &nbsp; / &nbsp; 筒灯配接快照 &nbsp; · &nbsp; 2026-12-15</span><span id="fingerprint"></span></footer>
+</main>
+<script id="patch" type="application/json">{"captured_utc":"2026-12-15","channel_functions":null,"coordinates":"Titan FixtureLocations, zero-based. Physical orientation unverified.","digest":"f20045b17fd03048d0daddfad10baf7eec72122d547c7bdb9d63a92fe931ba6f","fixtures":[{"address_raw":299,"handle_index":134,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":13,"output_raw":0,"physical_position":null,"start":300,"titan_id":2519,"universe_raw":0,"x":4,"y":3},{"address_raw":307,"handle_index":132,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":14,"output_raw":0,"physical_position":null,"start":308,"titan_id":2521,"universe_raw":0,"x":3,"y":3},{"address_raw":315,"handle_index":130,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":15,"output_raw":0,"physical_position":null,"start":316,"titan_id":2522,"universe_raw":0,"x":2,"y":3},{"address_raw":323,"handle_index":128,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":16,"output_raw":0,"physical_position":null,"start":324,"titan_id":2523,"universe_raw":0,"x":1,"y":3},{"address_raw":331,"handle_index":126,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":17,"output_raw":0,"physical_position":null,"start":332,"titan_id":2524,"universe_raw":0,"x":0,"y":3},{"address_raw":339,"handle_index":114,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":18,"output_raw":0,"physical_position":null,"start":340,"titan_id":2525,"universe_raw":0,"x":4,"y":2},{"address_raw":347,"handle_index":112,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":19,"output_raw":0,"physical_position":null,"start":348,"titan_id":2526,"universe_raw":0,"x":3,"y":2},{"address_raw":355,"handle_index":110,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":20,"output_raw":0,"physical_position":null,"start":356,"titan_id":2527,"universe_raw":0,"x":2,"y":2},{"address_raw":363,"handle_index":108,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":21,"output_raw":0,"physical_position":null,"start":364,"titan_id":2528,"universe_raw":0,"x":1,"y":2},{"address_raw":371,"handle_index":106,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":22,"output_raw":0,"physical_position":null,"start":372,"titan_id":2529,"universe_raw":0,"x":0,"y":2},{"address_raw":379,"handle_index":94,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":23,"output_raw":0,"physical_position":null,"start":380,"titan_id":2530,"universe_raw":0,"x":4,"y":1},{"address_raw":387,"handle_index":92,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":24,"output_raw":0,"physical_position":null,"start":388,"titan_id":2531,"universe_raw":0,"x":3,"y":1},{"address_raw":395,"handle_index":90,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":25,"output_raw":0,"physical_position":null,"start":396,"titan_id":2532,"universe_raw":0,"x":2,"y":1},{"address_raw":403,"handle_index":88,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":26,"output_raw":0,"physical_position":null,"start":404,"titan_id":2533,"universe_raw":0,"x":1,"y":1},{"address_raw":411,"handle_index":86,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":27,"output_raw":0,"physical_position":null,"start":412,"titan_id":2534,"universe_raw":0,"x":0,"y":1},{"address_raw":419,"handle_index":74,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":28,"output_raw":0,"physical_position":null,"start":420,"titan_id":2535,"universe_raw":0,"x":4,"y":0},{"address_raw":427,"handle_index":72,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":29,"output_raw":0,"physical_position":null,"start":428,"titan_id":2536,"universe_raw":0,"x":3,"y":0},{"address_raw":435,"handle_index":70,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":30,"output_raw":0,"physical_position":null,"start":436,"titan_id":2537,"universe_raw":0,"x":2,"y":0},{"address_raw":443,"handle_index":68,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":31,"output_raw":0,"physical_position":null,"start":444,"titan_id":2538,"universe_raw":0,"x":1,"y":0},{"address_raw":451,"handle_index":66,"handle_page":0,"line":1,"mode_id":2517,"model_id":2516,"number":32,"output_raw":0,"physical_position":null,"start":452,"titan_id":2539,"universe_raw":0,"x":0,"y":0}],"group_id":4620,"group_name":"射灯","height":4,"physical_shape":{"columns":5,"rows":4,"source":"owner"},"schema":"umx.downlights.zt.v1","show":"ZT","width":5}</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const patch = JSON.parse(byId("patch").textContent);
+const lights = [...patch.fixtures].sort((a,b) => a.number - b.number);
+const point = f => f.line + "." + String(f.start).padStart(3,"0");
+const coord = f => (f.y + 1) + " 行 " + (f.x + 1) + " 列";
+const row = byId("physicalRow");
+const col = byId("physicalCol");
+const tiles = new Map();
+let records = new Map();
+let selected = 0;
+let dirty = false;
+
+function populate(input, count) {
+  input.add(new Option("待核", ""));
+  for (let n=1; n<=count; n++) input.add(new Option(String(n),String(n)));
+}
+populate(row,patch.height);
+populate(col,patch.width);
+byId("fingerprint").textContent = "SHA-256  " + patch.digest.slice(0,16);
+
+function axis(text) {
+  const label = document.createElement("span");
+  label.className = "axis";
+  label.textContent = text;
+  byId("grid").append(label);
+}
+function buildGrid() {
+  axis("");
+  for (let x=1; x<=patch.width; x++) axis(x);
+  for (const f of [...lights].sort((a,b) => a.y-b.y || a.x-b.x)) {
+    if (f.x===0) axis(f.y+1);
+    const button = document.createElement("button");
+    button.className = "tile";
+    button.id = "light-" + f.number;
+    const number = document.createElement("strong");
+    number.textContent = f.number;
+    const address = document.createElement("small");
+    address.textContent = point(f);
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    button.append(number,address,dot);
+    button.onclick = () => choose(lights.indexOf(f));
+    byId("grid").append(button);
+    tiles.set(f.number,button);
+  }
+}
+function notify(message, kind="") {
+  byId("message").textContent = message;
+  byId("message").className = kind;
+}
+function choose(index) {
+  selected = index;
+  const f = lights[selected];
+  const entry = records.get(f.number);
+  for (const [n,tile] of tiles) tile.setAttribute("aria-pressed",String(n===f.number));
+  byId("selectedNumber").textContent = f.number;
+  byId("start").textContent = point(f);
+  byId("cell").textContent = coord(f);
+  byId("titan").textContent = f.titan_id;
+  byId("handle").textContent = f.handle_index;
+  byId("profile").textContent = f.model_id + " / " + f.mode_id;
+  byId("raw").textContent = f.universe_raw + " / " + f.address_raw;
+  byId("prev").disabled = !selected;
+  byId("next").disabled = selected === lights.length-1;
+  row.value = entry?.row ?? "";
+  col.value = entry?.col ?? "";
+  byId("remove").disabled = !entry;
+  notify(dirty ? "记录已更改，离开前请保存。" : "记录只存于本页，离开前请保存。");
+}
+function refresh() {
+  const body = byId("rows");
+  body.replaceChildren();
+  for (const f of lights) {
+    const entry = records.get(f.number);
+    const tr = body.insertRow();
+    for (const value of [f.number,point(f),f.titan_id,coord(f),f.handle_index,entry?.row ?? "—",entry?.col ?? "—"]) {
+      tr.insertCell().textContent = value;
+    }
+    const tile = tiles.get(f.number);
+    tile.classList.toggle("done",!!entry);
+    const status = entry ? "实灯第" + entry.row + "排第" + entry.col + "列" : "实灯待核";
+    tile.setAttribute("aria-label", f.number + " 号灯，DMX " + point(f) + "，" + status);
+    tile.title = coord(f) + " · " + status;
+  }
+  byId("progress").textContent = records.size + " / " + lights.length;
+  choose(selected);
+}
+function validateEntry(current, number, r, c) {
+  if (!tiles.has(number) || !Number.isInteger(r) || r<1 || r>patch.height ||
+      !Number.isInteger(c) || c<1 || c>patch.width) throw Error("请选择有效的实灯排和列。");
+  for (const [n,other] of current) {
+    if (n!==number && other.row===r && other.col===c) throw Error("该位置已记为 " + n + " 号灯，请先复核。");
+  }
+}
+byId("prev").onclick = () => choose(selected-1);
+byId("next").onclick = () => choose(selected+1);
+byId("save").onclick = () => {
+  const number = lights[selected].number, r=Number(row.value), c=Number(col.value);
+  try {
+    validateEntry(records,number,r,c);
+    records.set(number,{row:r,col:c});
+    dirty=true;
+    refresh();
+    notify("已记第 " + r + " 排第 " + c + " 列，请保存记录。","success");
+  } catch (error) { notify(error.message,"error"); }
+};
+byId("remove").onclick = () => {
+  records.delete(lights[selected].number);
+  dirty=true;
+  refresh();
+  notify("已清除本盏实灯位置，请保存记录。");
+};
+function download(name,content,type) {
+  const anchor = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([content],{type}));
+  anchor.href = url;
+  anchor.download = name;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+byId("export").onclick = () => {
+  const observations = Array.from(records,([number,location]) => ({number,...location}));
+  const snapshot = {schema:"umx.zt.observations.v1",patch_sha256:patch.digest,observations};
+  download("ZT-筒灯位置记录.json",JSON.stringify(snapshot,null,2),"application/json");
+  dirty=false;
+  notify("已请求下载，请保留 JSON 文件以便下次读入。","success");
+};
+byId("file").onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 65536) throw Error("记录文件过大。");
+    const snapshot = JSON.parse(await file.text());
+    if (snapshot?.schema!=="umx.zt.observations.v1" || snapshot.patch_sha256!==patch.digest ||
+        !Array.isArray(snapshot.observations) || snapshot.observations.length>lights.length) {
+      throw Error("记录与当前配接版本不符。");
+    }
+    const incoming = new Map();
+    for (const {number,row:r,col:c} of snapshot.observations) {
+      validateEntry(incoming,number,r,c);
+      if (incoming.has(number)) throw Error("记录含重复灯号。");
+      incoming.set(number,{row:r,col:c});
+    }
+    if (dirty && !confirm("用文件替换尚未保存的实灯记录？")) return;
+    records=incoming;
+    dirty=false;
+    refresh();
+    notify("已读入 " + records.size + " 盏的位置记录。","success");
+  } catch(error) {
+    notify(error instanceof SyntaxError || error instanceof TypeError ? "记录格式不正确。" : error.message,"error");
+  }
+};
+byId("csv").onclick = () => {
+  const rows = [["控台灯号","Titan ID","控台行（从1起）","控台列（从1起）","DMX 线","DMX 起始地址",
+    "原始 Universe","原始 Address","灯具窗口索引","Model ID","Mode ID","实灯排（大屏起）","实灯列（面向大屏从左起）","核对状态"]];
+  for (const f of lights) {
+    const entry=records.get(f.number);
+    rows.push([f.number,f.titan_id,f.y+1,f.x+1,f.line,f.start,f.universe_raw,f.address_raw,
+      f.handle_index,f.model_id,f.mode_id,entry?.row ?? "",entry?.col ?? "",entry?"已记位置":"已核控台，实灯待核"]);
+  }
+  download("筒灯配接核对.csv","\uFEFF"+rows.map(r=>r.join(",")).join("\n")+"\n","text/csv;charset=utf-8");
+};
+window.addEventListener("beforeunload",e=>{ if(dirty) {e.preventDefault();e.returnValue=true;} });
+let wasOpen = false;
+window.addEventListener("beforeprint",()=>{ wasOpen=byId("ledger").open;byId("ledger").open=true; });
+window.addEventListener("afterprint",()=>{ byId("ledger").open=wasOpen; });
+buildGrid();
+refresh();
+</script>
+</body>
+</html>
