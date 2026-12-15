@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UMX AI SHOW STUDIO // 生成式演出编程工作台</title>
+  <link rel="stylesheet" href="/styles.css?v=20261210_v5" />
+  <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
+  <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="accent-bar"></span>
+      <div>
+        <h1>UMX AI SHOW STUDIO // 3D 展厅分面灯膜生成式编程工作台</h1>
+        <p class="sub">LangGraph + GPT-6.3 Astra (Max Reasoning + Native Audio) · 中央天花板主灯膜 Z1..Z6 + 左右走廊 + 正面舞台墙 Q1..18 + 背面立面大灯膜 + 前后暗藏辅助灯带 · 100% 中心对称分面编程</p>
+      </div>
+    </div>
+    <div class="upload-bar">
+      <label class="file-btn">
+        <input type="file" id="audioInput" accept=".mp3,.wav,.flac,.m4a,.ogg" />
+        <span>+ 上传歌曲开始 AI 编排</span>
+      </label>
+      <button id="btnTopology" class="btn-outline">32 分块天幕拓扑图</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="panel-title">SHOW PROJECTS // 编排工程列表</div>
+      <div id="jobList" class="job-list"></div>
+    </aside>
+
+    <section class="workspace">
+      <div id="pipelineBanner" class="card pipeline-card hidden">
+        <div class="card-head">
+          <span id="jobTitle" class="mono bold">等待上传歌曲...</span>
+          <span id="jobBadge" class="badge">IDLE</span>
+        </div>
+        <div id="pipelineSteps" class="pipeline-steps"></div>
+        <pre id="jobLogs" class="log-box"></pre>
+      </div>
+
+      <div id="studioBody" class="hidden">
+        <!-- Live Showroom Stage Console (Scheme A: 60fps RGBW Art-Net + Master PC CoreAudio Volume) -->
+        <div class="card live-card">
+          <div class="card-head">
+            <span class="mono bold accent">LIVE SHOWROOM STAGE CONSOLE // 现场真机 60FPS RGBW 灯膜直推与主控音量台 (192.168.1.35)</span>
+            <span id="liveStatusBadge" class="badge">CONNECTING...</span>
+          </div>
+          <div class="live-controls">
+            <div class="live-btn-row">
+              <button id="btnLivePlay" class="btn-live-play">▶ 现场真机播放本秀</button>
+              <button id="btnLivePause" class="btn-outline">⏸ 暂停 / 继续</button>
+              <button id="btnLiveSyncSeek" class="btn-outline">⏩ 跳到当前预览秒点</button>
+              <button id="btnLiveStop" class="btn-live-stop">⏹ 停止并交还 MADRIX</button>
+              <span id="liveTimeReadout" class="mono small muted">00:00 / 00:00 · 0 fps</span>
+            </div>
+            <div class="live-sliders">
+              <div class="slider-group">
+                <span class="mono small">主控系统音量 <strong id="liveVolVal" class="accent">10%</strong></span>
+                <input type="range" id="liveVolSlider" min="0" max="100" step="1" value="10" />
+                <div class="preset-row">
+                  <button class="btn-mini" data-vol="0">静音</button>
+                  <button class="btn-mini" data-vol="5">5%</button>
+                  <button class="btn-mini" data-vol="10">10%</button>
+                  <button class="btn-mini" data-vol="20">20%</button>
+                  <button class="btn-mini" data-vol="50">50%</button>
+                </div>
+              </div>
+              <div class="slider-group">
+                <span class="mono small">现场灯膜亮度 <strong id="liveBriVal" class="purple">60%</strong></span>
+                <input type="range" id="liveBriSlider" min="10" max="100" step="5" value="60" />
+              </div>
+              <div class="slider-group">
+                <span class="mono small">LED GAMMA <strong id="liveGammaVal" class="accent">2.2</strong></span>
+                <input type="range" id="liveGammaSlider" min="1.0" max="2.8" step="0.1" value="2.2" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Synchronized 60fps Frosted Ceiling Membrane Monitor + WaveSurfer -->
+        <div class="card">
+          <div class="card-head">
+            <span class="mono bold">60FPS CEILING MEMBRANE MONITOR // 29 块软膜天花实景漫射仿真 + 4,459 灯珠点阵 + 6 大建筑分区实时能量</span>
+            <span id="criticBadge" class="badge green"></span>
+          </div>
+          <video id="previewVideo" controls playsinline class="preview-video"></video>
+          <div class="wave-wrap">
+            <div class="mono small muted">WAVESURFER TIMELINE // 点击彩色段落块直接跳转并查看该段 AI 原生编写的天幕 GLSL 分块代码</div>
+            <div id="waveform"></div>
+          </div>
+        </div>
+
+        <!-- Cultural Dossier + Master Visual Score -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><span class="mono bold">CULTURAL DOSSIER // 联网乐评与歌曲情绪档案</span></div>
+            <div id="dossierBox" class="prose"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><span class="mono bold">MASTER VISUAL SCORE // 天幕总导演建筑光影总谱</span></div>
+            <div id="scoreBox" class="prose"></div>
+          </div>
+        </div>
+
+        <!-- Per-Section AI-Written Ceiling Membrane GLSL Inspector -->
+        <div class="card">
+          <div class="card-head">
+            <span class="mono bold">CEILING MEMBRANE GLSL INSPECTOR // AI 原生编写的 29 分块逐帧着色器与导演契约</span>
+            <div id="sectionTabs" class="tabs"></div>
+          </div>
+          <div id="sectionMeta" class="section-meta"></div>
+          <div class="grid-2">
+            <div>
+              <div class="mono small accent">4-SURFACE MODULAR GLSL (renderCeiling / renderFrontWall / renderRearWall / renderAuxCoves)</div>
+              <pre id="membraneCode" class="code-box"></pre>
+            </div>
+            <div>
+              <div class="mono small purple">DIRECTOR ARCHITECTURAL CONTRACT & OPTICAL TELEMETRY</div>
+              <pre id="screenCode" class="code-box"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="topoModal" class="modal hidden">
+    <div class="modal-inner">
+      <div class="card-head">
+        <span class="mono bold">CEILING MEMBRANE SPATIAL TOPOLOGY // 展厅.msz 4,459 像素 28 原子分块真值图</span>
+        <button id="closeTopo" class="btn-outline">关闭</button>
+      </div>
+      <div class="topo-content">
+        <img src="/api/topology/preview.png" alt="Topology Map" class="topo-img" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=20261210_v5"></script>
+</body>
+</html>
