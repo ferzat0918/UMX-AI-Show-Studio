@@ -130,7 +130,8 @@ def web_music_researcher_node(state: ShowProjectState) -> dict[str, Any]:
         "Hardstyle / Big Room / Cyberpunk Midtempo / Future Bass；如果是情歌，明确区分钢琴抒情 / 流行摇滚 / R&B；"
         "如果是纯器乐展厅开场秀，明确其管弦史诗/赛博电子/科技感定位）。\n"
         "3. 深入剖析这首歌给人带来的真实情绪与想要表达的内核，不要泛泛而谈，要指出哪几段是铺垫、哪一段是封神高潮/泪点/炸点。\n"
-        "4. 给出克制而高级的视觉隐喻与色彩心理学建议（杜绝廉价七彩夜店风）。"
+        "4. 视觉隐喻和色彩建议只描述整体气质、器乐与色彩。歌词和演唱分析保留在调研档案中，"
+        "不要建议灯膜跟随人声、气口或歌词，这些联动预留给未来 LED 大屏。"
     )
     user_payload = {
         "song_identity": identity,

@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from ..config import MAX_COMPILE_RETRIES, MAX_CRITIC_REVISIONS, MODEL_CRITIC
-from ..context_bundle import get_full_track_audio_attachment
+from ..context_bundle import get_membrane_audio_attachments
 from ..llm_utils import invoke_structured
+from ..membrane_routing import MEMBRANE_RULE, membrane_acoustics, membrane_metadata
 from ..renderer import render_ceiling_show, validate_membrane_shader
 from ..state import CriticReport, ShowProjectState
 
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 def compile_and_simulate_node(state: ShowProjectState) -> dict[str, Any]:
     """Compile all sections' Ceiling Membrane GLSL shaders in headless EGL; run fast 20fps simulation for metrics."""
-    acoustic = state["acoustic"]
+    acoustic = membrane_acoustics(state["acoustic"])
     sections = acoustic["sections"]
     score = state["master_visual_score"]
     contracts_by_id = {c["section_id"]: c for c in score["section_contracts"]}
@@ -59,7 +60,7 @@ def compile_and_simulate_node(state: ShowProjectState) -> dict[str, Any]:
         sections=sections,
         contracts_by_id=contracts_by_id,
         programs_by_id=updated_programs,
-        lyrics=state.get("lyrics") or [],
+        lyrics=[],
         bpm=float(acoustic["bpm"]),
         output_dir=Path(state["output_dir"]),
         export_videos=False,
@@ -78,7 +79,7 @@ def compile_and_simulate_node(state: ShowProjectState) -> dict[str, Any]:
 
 def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
     """Anti-Idle Virtuoso Critic: rejects dark/idle ceilings and static loops; demands rich full-canopy showmanship."""
-    acoustic = state["acoustic"]
+    acoustic = membrane_acoustics(state["acoustic"])
     sections = acoustic["sections"]
     metrics = state.get("section_metrics") or {}
     score = state["master_visual_score"]
@@ -92,6 +93,8 @@ def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
         is_ult = bool(sec.get("is_ultimate_climax", False))
         active_stems = sec.get("active_stems") or []
         m = metrics.get(sid, {})
+        if not active_stems:
+            continue  # Intentional static floor during an instrumental rest.
         issues = []
 
         # 1. SPATIAL BALANCE & EVENNESS GATE
@@ -103,15 +106,15 @@ def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
             )
 
         if role not in ("pre_drop_silence", "outro"):
-            # 2. MANDATORY LIVE 4-STEM COUPLING GATE (Bans clockwork cos(u_secBeat) loops & lazy 0.75+0.25*kick pedestals!)
+            # 2. MANDATORY INSTRUMENT COUPLING GATE (Bans clockwork cos(u_secBeat) loops & lazy 0.75+0.25*kick pedestals!)
             min_coupling = 0.38 if role == "buildup_riser" else 0.44
             if m.get("live_stem_coupling", 0.0) < min_coupling or m.get("temporal_mod_depth", 0.0) < 0.40:
                 issues.append(
-                    f"DISCONNECTED_FROM_LIVE_4STEM: live_stem_coupling={m.get('live_stem_coupling')} (need >= {min_coupling}), "
+                    f"DISCONNECTED_FROM_INSTRUMENTS: live_stem_coupling={m.get('live_stem_coupling')} (need >= {min_coupling}), "
                     f"temporal_mod_depth={m.get('temporal_mod_depth')} (need >= 0.40). Active stems in this 4x8 phrase: {active_stems}. "
                     "REMOVE high constant pedestals (0.75 + 0.25*stem) and pure cos(u_secBeat) brightness timers! "
-                    "Multiply every assigned block's brightness directly by its live 4-stem driver (darkFloor<=0.035 + geom * liveStem) "
-                    "using u_pianoVoices/qPianoChordPairs/u_stemPiano, u_stemVocal/zVocalBreath, u_stemBass, zKickWave/u_stemKick, or u_stemSnare!"
+                    "Multiply every assigned block's brightness directly by its instrument driver (darkFloor<=0.035 + geom * liveStem) "
+                    "using u_pianoVoices/qPianoChordPairs/u_stemPiano, u_stemHihat, u_stemBass, zKickWave/u_stemKick, or u_stemSnare!"
                 )
 
             # 3. STRICT 3D ARCHITECTURAL HIERARCHY GATE (Z1..Z6 Center Ceiling MUST be #1 Hero; d1/d2 Coves MUST stay subtle auxiliary!)
@@ -186,23 +189,25 @@ def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
         if issues:
             hard_failures[sid] = issues
 
+    rests = {sec["section_id"] for sec in sections if not sec["active_stems"]}
     sys_prompt = (
+        "instrumental_rests 列出的乐句为器乐休止，必须允许暗底静止，无需亮度、覆盖、动作或联动评分。\n"
         "你是 UMX 旗舰展厅 3D 建筑灯光商业大秀质检总监（Virtuoso Show Critic），必须铁面无私地执行 5 大核心红线：\n"
-        "1. **真实 Live 4-Stem 声部联动红线**：任何 `DISCONNECTED_FROM_LIVE_4STEM`（脱离鼓点/钢琴/人声/贝斯干、使用高常亮托底或纯 `cos(u_secBeat)` 计时器动画）必须立即打回！\n"
+        "1. **真实器乐联动红线**：任何 `DISCONNECTED_FROM_INSTRUMENTS`（脱离鼓组/钢琴/合成器/贝斯伴奏、使用高常亮托底或纯 `cos(u_secBeat)` 计时器动画）必须立即打回！\n"
         "2. **空间均衡与几何美感红线**：允许并欣赏轴对称、180°中心旋转对称、匀速往返横扫与有设计感的左右交替呼应；任何 `UNEVEN_LOPSIDED_LAYOUT`（`spatial_balance < 0.88`）必须打回！\n"
         "3. **三维主次层级红线**：`Z1..Z6` 中央天花板主灯膜必须是最亮主角，任何 `WEAK_CEILING_HERO` 或 `AUX_COVE_OVERPOWERING` 必须打回！\n"
         "4. **丝滑无抽搐红线**：任何 `ERRATIC_SYLLABLE_TWITCH` 必须打回！\n"
         "5. **分阶段情绪递进红线**：前期 `Stage 1..2` 必须留白克制（禁止 `NO_PROGRESSION_HEADROOM`），后期 `Stage 8..10` 必须满编爆发，禁止 `IDLE_BLOCKS` / `IDLE_DARK` / `FLAT_WASHOUT_NO_CONTRAST` / `TOO_DIM` / `TOO_STATIC`。\n"
-        "若所有 `四八拍` 乐句均无 `hard_failures`、实时 4-Stem 耦合强劲、情绪递进与呼应分明，则高分 `overall_passed=true` 放行！"
+        "若所有 `四八拍` 乐句均无 `hard_failures`、实时器乐联动强劲、情绪递进与呼应分明，则高分 `overall_passed=true` 放行！"
     )
 
     payload = {
         "revision_round": rev_round,
         "max_revisions": MAX_CRITIC_REVISIONS,
-        "song_identity": state.get("song_identity") or {},
-        "cultural_dossier": state.get("cultural_dossier") or {},
+        **membrane_metadata(state.get("song_identity") or {}, state.get("cultural_dossier") or {}),
         "director_thesis": score.get("director_thesis"),
         "section_metrics": metrics,
+        "instrumental_rests": sorted(rests),
         "hard_failures": hard_failures,
         "contracts_summary": [
             {
@@ -216,8 +221,7 @@ def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
         ],
     }
 
-    audio_attachments = get_full_track_audio_attachment(
-        state.get("audio_path"),
+    audio_attachments = get_membrane_audio_attachments(
         state.get("output_dir"),
         acoustic.get("duration_sec"),
     )
@@ -225,14 +229,15 @@ def aesthetic_critic_node(state: ShowProjectState) -> dict[str, Any]:
     report = invoke_structured(
         model_name=MODEL_CRITIC,
         schema=CriticReport,
-        system_prompt=sys_prompt,
+        system_prompt=MEMBRANE_RULE + sys_prompt,
         user_content=json.dumps(payload, ensure_ascii=False, indent=2),
         temperature=0.2,
         timeout=360,
         audio_attachments=audio_attachments,
     )
 
-    failed_ids = [c.section_id for c in report.section_critiques if not c.passed]
+    # Keep the review verbatim, but never ask for artificial activity on rests.
+    failed_ids = [c.section_id for c in report.section_critiques if not c.passed and c.section_id not in rests]
     for hsid in hard_failures:
         if hsid not in failed_ids:
             failed_ids.append(hsid)

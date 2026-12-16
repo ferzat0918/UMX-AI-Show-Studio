@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+from .membrane_routing import has_vocal_cue
+
 VERTEX_SHADER_SRC = """
 #version 330 core
 in vec2 in_pos;
@@ -41,7 +45,6 @@ uniform float u_hihat;
 uniform float u_noteEnv;
 uniform float u_notePitch;
 uniform float u_subBass;
-uniform float u_midVocal;
 uniform float u_highAir;
 uniform float u_riser;
 uniform float u_rms;
@@ -51,7 +54,7 @@ uniform float u_energyTier;
 uniform float u_isUltimateClimax;
 uniform vec3 u_slotEnvA;
 uniform vec3 u_slotEnvB;
-// --- Isolated Noise-Gated Locally-Adaptive Live 4-Stem Uniforms (0.0 when silent, 0.35..1.00 when playing!) ---
+// --- Isolated instrument uniforms (0.0 when silent, 0.35..1.00 when playing) ---
 uniform float u_stemKick;
 uniform float u_stemSnare;
 uniform float u_stemHihat;
@@ -63,8 +66,6 @@ uniform float u_stemBass;
 uniform float u_stemPiano;
 uniform float u_stemPianoEcho;
 uniform vec4 u_pianoVoices;
-uniform float u_stemVocal;
-uniform float u_stemVocalEcho;
 uniform vec3 u_primaryColor;
 uniform vec3 u_secondaryColor;
 uniform vec3 u_accentColor;
@@ -94,7 +95,7 @@ const int BLK_L_WING = 33; const int BLK_R_WING = 34;
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 vec3 sat3(vec3 x) { return clamp(x, 0.0, 1.0); }
 
-// Live 4-Stem Multiplicative Gate: rests cleanly at floorVal (0.01..0.04) when stem is silent, surges to 1.0 when playing
+// Instrument gate: rests at floorVal (0.01..0.04) when silent, surges to 1.0 when playing
 float stemGate(float stemVal, float floorVal) {
     return clamp(floorVal + (1.0 - floorVal) * sat(stemVal), 0.0, 1.0);
 }
@@ -355,15 +356,6 @@ float callCoveMirrorPair(BlockInfo blk, int row0or1, int distFromCenter0to4) {
     return (blk.zone == 4 && blk.gridRow == row0or1 && abs(blk.stripIdx - 4) == distFromCenter0to4) ? 1.0 : 0.0;
 }
 
-// Organic Center-Out Vocal Breath Bloom on Ceiling Z (both brightness AND horizontal breath span expand with u_stemVocal!)
-float zVocalBreath(BlockInfo blk, SurfaceCoords sc) {
-    float vEnv = sat(u_stemVocal);
-    float span = 0.20 + 0.82 * vEnv;
-    float radial = 1.0 - smoothstep(span * 0.45, span, sc.symX);
-    float soft = panelSoftbox(blk.localUV, 0.14);
-    return sat(radial * soft * vEnv);
-}
-
 BlockInfo getBlock(ivec2 px) {
     ivec2 clamped = clamp(px, ivec2(0), ivec2(159, 263));
     vec4 m = texelFetch(u_blockMask, clamped, 0);
@@ -512,5 +504,26 @@ def assemble_surface_glsl(ceiling_glsl: str, front_wall_glsl: str, rear_wall_gls
     )
 
 
-def build_membrane_fragment_shader(body: str) -> str:
-    return MEMBRANE_PREAMBLE + "\n// --- AI Generated 4-Surface Architectural Shader ---\n" + body.strip() + "\n" + MEMBRANE_EPILOGUE
+# Only historical manifests may request this when rebuilding missing Art-Net
+# data. New programs never see these declarations, even if validation is skipped.
+_LEGACY_VOCAL_GLSL = """
+uniform float u_midVocal;
+uniform float u_stemVocal;
+uniform float u_stemVocalEcho;
+float zVocalBreath(BlockInfo blk, SurfaceCoords sc) {
+    float vEnv = sat(u_stemVocal);
+    float span = 0.20 + 0.82 * vEnv;
+    float radial = 1.0 - smoothstep(span * 0.45, span, sc.symX);
+    float soft = panelSoftbox(blk.localUV, 0.14);
+    return sat(radial * soft * vEnv);
+}
+"""
+
+
+def build_membrane_fragment_shader(body: str, *, legacy_vocals: bool = False) -> str:
+    preamble = MEMBRANE_PREAMBLE
+    if legacy_vocals:
+        preamble += _LEGACY_VOCAL_GLSL
+    elif has_vocal_cue(re.sub(r"//[^\n]*|/\*.*?\*/", "", body, flags=re.DOTALL)):
+        raise ValueError("灯膜只能使用器乐信号，请改用活跃的鼓、贝斯、钢琴或其器乐回声。")
+    return preamble + "\n// --- AI Generated 4-Surface Architectural Shader ---\n" + body.strip() + "\n" + MEMBRANE_EPILOGUE

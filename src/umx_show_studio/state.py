@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import operator
 from typing import Annotated, Any, Literal, TypedDict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .membrane_routing import Instrument, has_vocal_cue
 
 
 def merge_dicts(left: dict[str, Any] | None, right: dict[str, Any] | None) -> dict[str, Any]:
@@ -56,7 +58,7 @@ class SectionSpec(BaseModel):
     energy_tier: int = Field(default=3, ge=1, le=5, description="1=Ambient/Outro, 2=Piano/Breakdown, 3=Verse/Groove, 4=Buildup/Riser, 5=Climax Drop")
     climax_rank: int = Field(default=0, description="1 = Ultimate Climax of entire song, 2+ = secondary climax drops, 0 = non-drop")
     is_ultimate_climax: bool = Field(default=False)
-    dominant_stem: str = Field(default="full_ensemble", description="e.g. piano_harmonic, vocal_melodic, groove_bass, riser_percussion, full_drop_impact")
+    dominant_stem: str = Field(default="rest", description="Most active membrane instrument, or rest")
     sub_bass_mean: float = Field(default=0.0)
     drums_energy: float = Field(default=0.0)
     harmonic_energy: float = Field(default=0.0)
@@ -67,7 +69,7 @@ class SectionSpec(BaseModel):
     progression_stage: int = Field(default=5, ge=1, le=10, description="1..10 emotional escalation stage across the song")
     stem_activities: dict[str, float] = Field(
         default_factory=dict,
-        description="Measured 0..1 live activity per isolated stem in this 四八拍 (drums_kick, drums_snare, drums_hihat, bass_groove, piano_synth, vocals_lead)",
+        description="Measured 0..1 activity per membrane instrument in this 四八拍",
     )
     active_stems: list[str] = Field(
         default_factory=list,
@@ -114,17 +116,11 @@ class PaletteSpec(BaseModel):
 
 
 class StemBlockBinding(BaseModel):
-    instrument_stem: Literal[
-        "drums_kick",
-        "drums_snare",
-        "drums_hihat",
-        "bass_groove",
-        "piano_synth",
-        "vocals_lead",
-        "spatial_echo",
-    ] = Field(description="Which live 4-stem signal drives these assigned blocks in this 四八拍 phrase")
+    instrument_stem: Literal[Instrument, "spatial_echo"] = Field(
+        description="Active instrument driving these blocks, or a delayed kick, snare or piano echo"
+    )
     glsl_driver: str = Field(
-        description="Exact GLSL live-stem uniform/helper driving brightness, e.g. 'qPianoChordPairs / u_pianoVoices / u_stemPiano', 'u_stemVocal / zVocalBreath', 'zKickWave(blk.gridRow) / u_stemKick', 'u_stemSnare', 'u_stemBass', 'u_stemVocalEcho / u_stemPianoEcho / u_rearKickEcho'"
+        description="GLSL instrument signal, e.g. qPianoChordPairs, u_stemPiano, zKickWave, u_stemSnare, u_stemHihat, u_stemBass, u_stemPianoEcho, u_stemSnareEcho or u_rearKickEcho"
     )
     assigned_blocks: list[str] = Field(
         description="Specific individual blocks or symmetric block pairs assigned to this stem in this 四八拍, e.g. ['Q3..Q7', 'Q16..Q12'], ['Z3', 'Z4'], ['Z1..Z6'], ['L_WING', 'R_WING'], ['#32 REAR', 'd2']"
@@ -133,13 +129,20 @@ class StemBlockBinding(BaseModel):
         description="How these blocks respond vividly (0.85..1.00) when this instrument plays and breathe down to dark floor (0.01..0.04) when this instrument rests"
     )
 
+    @field_validator("glsl_driver")
+    @classmethod
+    def instrument_driver_only(cls, value: str) -> str:
+        if has_vocal_cue(value):
+            raise ValueError("Use an instrumental driver or an echo of kick, snare or piano")
+        return value
+
 
 class SectionVisualContract(BaseModel):
     section_id: str
     progression_stage: int = Field(default=5, ge=1, le=10, description="1..10 emotional escalation stage matching acoustic progression_stage")
     stem_block_bindings: list[StemBlockBinding] = Field(
         default_factory=list,
-        description="2 to 5 explicit Live-Stem -> Specific Block(s) assignments for this 四八拍 phrase (ONLY use stems present in active_stems!)",
+        description="Assign blocks only to active instruments or their echoes. Empty for a musical rest.",
     )
     call_and_response_plan: str = Field(
         default="",
@@ -149,7 +152,7 @@ class SectionVisualContract(BaseModel):
     ceiling_hero_plan: str = Field(description="PRIMARY HERO STAGE choreography for Z1..Z6 Center Ceiling + L/R Corridor Ceiling Wings")
     front_wall_plan: str = Field(description="FRONT STAGE WALL choreography for Q1..Q18 framing the middle LED screen slot")
     rear_wall_and_coves_plan: str = Field(description="REAR ELEVATION WALL (#32 后) choreography + subtle auxiliary linkage for d2 (rear cove) and d1 (front cove)")
-    single_rhythm_authority: str = Field(description="Primary live-stem choreography driver, e.g. 'live_piano_vocal_dialogue', 'riser_snare_stack', 'live_kick_bass_overdrive'")
+    single_rhythm_authority: str = Field(description="Primary instrumental driver, e.g. live_piano_dialogue, riser_snare_stack, live_kick_bass_overdrive, rest")
     palette_name: str
     primary_rgb: list[float] = Field(description="[R, G, B] each 0.0..1.0")
     secondary_rgb: list[float] = Field(description="[R, G, B] each 0.0..1.0")
@@ -157,10 +160,17 @@ class SectionVisualContract(BaseModel):
     target_spatial_coverage_pct: int = Field(ge=0, le=100, description="Target % of LEDs active on live stem hits")
     target_active_peak_luma: float = Field(ge=0.0, le=1.0, description="Vivid peak brightness of lit panels (0.85..1.00)")
     active_membrane_zones: list[str] = Field(description="Which architectural zones participate: e.g. ['Z1..Z6', 'L_WING', 'R_WING', 'Q_grid', '后', 'd1', 'd2']")
-    spatial_motion_direction: str = Field(description="e.g. 'front_to_rear_call_response', 'center_out_vocal_bloom', 'back_to_front_beam_stack', 'z_kick_shockwave'")
+    spatial_motion_direction: str = Field(description="e.g. front_to_rear_call_response, center_out_piano_bloom, back_to_front_beam_stack, z_kick_shockwave")
     entry_transition: Literal["smooth_crossfade", "hard_drop_cut", "blackout_breath"] = "smooth_crossfade"
     transition_seconds: float = Field(default=1.35, ge=0.12, le=2.5, description="GPU optical crossfade duration: 1.1..1.6s silk crossfade; 0.14..0.22s crisp drop impact")
     creative_notes: str = ""
+
+    @field_validator("single_rhythm_authority", "spatial_motion_direction")
+    @classmethod
+    def instrument_motion_only(cls, value: str) -> str:
+        if has_vocal_cue(value):
+            raise ValueError("Choose an instrumental rhythm and motion, or rest")
+        return value
 
 
 class MasterVisualScore(BaseModel):

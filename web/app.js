@@ -156,6 +156,7 @@ function renderManifest(m) {
     `<span class="tag" style="border-left:8px solid ${p.primary_hex}">${p.name} (${p.primary_hex} / ${p.accent_hex})</span>`
   ).join(" ");
   document.getElementById("scoreBox").innerHTML = `
+    ${m.audio_routing?.membrane === "instrumental_v1" ? "<p><strong>灯膜跟随器乐伴奏</strong> · 人声联动预留给 LED 大屏</p>" : ""}
     <p><strong>总导演视觉立意：</strong>${sc.director_thesis || "-"}</p>
     <p><strong>全曲克制色盘：</strong><br/>${palettesHtml}</p>
     <p><strong>审美质检评语：</strong>${critic.summary || "-"}</p>

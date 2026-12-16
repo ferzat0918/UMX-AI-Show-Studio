@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from .config import CHECKPOINT_DB, MAX_COMPILE_RETRIES, MAX_CRITIC_REVISIONS
+from .membrane_routing import membrane_acoustics, membrane_metadata
 from .nodes.acoustic_analyzer import acoustic_mir_node
 from .nodes.compiler_and_critic import aesthetic_critic_node, compile_and_simulate_node
 from .nodes.identity_and_lyrics import identify_and_lyrics_node
@@ -23,7 +24,8 @@ from .state import ShowProjectState
 
 def _dispatch_sections(state: ShowProjectState) -> list[Send]:
     """LangGraph Send map-reduce fan-out: dispatch each target musical section to its own parallel programmer."""
-    acoustic = state["acoustic"]
+    acoustic = membrane_acoustics(state["acoustic"])
+    metadata = membrane_metadata(state.get("song_identity") or {}, state.get("cultural_dossier") or {})
     sections_by_id = {s["section_id"]: s for s in acoustic["sections"]}
     score = state["master_visual_score"]
     contracts_by_id = {c["section_id"]: c for c in score["section_contracts"]}
@@ -49,15 +51,13 @@ def _dispatch_sections(state: ShowProjectState) -> list[Send]:
             Send(
                 "program_section",
                 {
-                    "audio_path": state.get("audio_path", ""),
                     "output_dir": state.get("output_dir", ""),
-                    "song_identity": state.get("song_identity") or {},
-                    "lyrics": state.get("lyrics") or [],
+                    "song_identity": metadata["song_identity"],
                     "acoustic": acoustic,
                     "master_visual_score": score,
                     "section": sections_by_id[sid],
                     "contract": contracts_by_id[sid],
-                    "dossier": state.get("cultural_dossier") or {},
+                    "dossier": metadata["cultural_dossier"],
                     "director_thesis": score.get("director_thesis", ""),
                     "prev_program": prev_progs.get(sid) or {},
                     "prev_metrics": (state.get("section_metrics") or {}).get(sid) or {},
@@ -75,6 +75,8 @@ def _route_after_compile(state: ShowProjectState) -> list[Send] | str:
     retries = int(state.get("compile_retry_count", 0))
     if errors and retries <= MAX_COMPILE_RETRIES:
         return _dispatch_sections(state)
+    if errors:
+        raise ValueError(f"灯膜程序未通过编译校验，已停止打包。{errors}")
     return "aesthetic_critic"
 
 

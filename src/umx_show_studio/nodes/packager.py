@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ..membrane_routing import MEMBRANE_ROUTE
 from ..renderer import render_ceiling_show
 from ..state import ShowProjectState
 
@@ -41,6 +42,7 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
     manifest = {
         "job_id": state["job_id"],
         "mode": "ceiling_membrane_focused",
+        "audio_routing": {"membrane": MEMBRANE_ROUTE, "reserved_for_led": ["vocals_lead"]},
         "song_identity": state.get("song_identity"),
         "cultural_dossier": state.get("cultural_dossier"),
         "acoustic": {

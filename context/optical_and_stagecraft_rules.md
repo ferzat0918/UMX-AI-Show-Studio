@@ -1,4 +1,4 @@
-# UMX 29-Block Showroom Architecture — Live 4-Stem Block Routing, Emotional Progression & Silk Crossfade Playbook
+# UMX 29-Block Showroom Architecture — Instrumental Block Routing, Emotional Progression & Silk Crossfade Playbook
 
 ## 1. Ground-Truth 3D Physical Architecture & Strict Priority Hierarchy
 The `160×264` MADRIX matrix contains **3 distinct 3D architectural surfaces + 2 recessed auxiliary coves** — they MUST be programmed separately with clear priority hierarchy:
@@ -21,28 +21,29 @@ The lighting does NOT have to be rigidly mirror-only on every frame — it MUST 
 4. **Designed Unilateral Call & Response (`有设计的左右单边交替呼应`)**: `lrCallResponse(sc.signedX, ...)` with 50/50 balanced energy.
 - **STRICTLY FORBIDDEN**: Static off-center crooked stripes (`x = 0.62`), half-dead corners, or uncalibrated global `uv.x` drift!
 
-## 3. IRON LAW #2 — PER-`四八拍` LIVE 4-STEM BLOCK ROUTING & MULTIPLICATIVE GATING (ZERO CLOCKWORK LOOPS!)
-Every song is subdivided along 4/4 bar downbeats into **`四八拍` (8-bar / 32-beat, ~13–19s) phrases**. In each `四八拍`, specific individual blocks or symmetric block pairs MUST be explicitly assigned to real isolated Live 4-Stem instruments (`stem_block_bindings`):
-- **Isolated Live 4-Stem Signals (0.0 when silent -> 0.85..1.00 when playing!)**:
+## 3. IRON LAW #2 — PER-`四八拍` INSTRUMENTAL BLOCK ROUTING & MULTIPLICATIVE GATING (ZERO CLOCKWORK LOOPS!)
+Every song is subdivided along 4/4 bar downbeats into **`四八拍` (8-bar / 32-beat, ~13–19s) phrases**. In each `四八拍`, specific individual blocks or symmetric block pairs MUST be explicitly assigned to isolated instruments (`stem_block_bindings`):
+- **Isolated Instrumental Signals (0.0 when silent -> 0.85..1.00 when playing!)**:
   - `drums_kick`: `u_stemKick`, `zKickWave(blk.gridRow)` (travelling front-to-back `Z1→Z6` shockwave), `u_rearKickEcho` (`#32 后` rear landing `215ms` later)
   - `drums_snare`: `u_stemSnare`, `u_stemSnareEcho` (`180ms` spatial echo)
   - `drums_hihat`: `u_stemHihat` (crisp high-frequency shimmer)
   - `bass_groove`: `u_stemBass` (isolated `bass.wav` live bassline contour)
   - `piano_synth`: `u_stemPiano`, `u_pianoVoices` (`pianoVoice(0..3)`), `qPianoChordPairs(blk.gridRow, sc.mirrorIdx)`, `zPianoSymmetric(blk.gridRow)`, `u_stemPianoEcho` (`250ms` echo)
-  - `vocals_lead`: `u_stemVocal` (`63ms`-smoothed human breath contour — zero syllable twitching!), `zVocalBreath(blk, sc)`, `u_stemVocalEcho` (`270ms` echo)
+- Reserve singing, lyrics and vocal echoes for the future LED screen. Use only these five instrument signals and their instrumental echoes on every membrane, wing, wall and cove.
+- When `active_stems` is empty, set `stem_block_bindings` to an empty list and keep a static dark floor. This takes priority over coverage and climax targets.
 - **STRICT MULTIPLICATIVE GATING RULE**:
   - Every assigned block's light output above a tiny dark ambient floor (`0.015–0.035`) **MUST be multiplied by its assigned live stem signal** (`darkFloor + geomShape * liveStemSignal`)!
   - **STRICTLY FORBIDDEN**:
     1. High constant pedestals like `0.75 + 0.25 * u_kick` or `1.0 - 0.05 * u_kick` (these keep lights stuck ON when instruments rest!).
-    2. Pure metronome `cos(u_secBeat)` brightness loops disconnected from the 4 stems!
+    2. Pure metronome `cos(u_secBeat)` brightness loops disconnected from the active instruments!
     3. Binding blocks to a silent stem NOT listed in `section_acoustic["active_stems"]`!
     4. Integer modulo-indexing (`int(u_noteIndex)`, `int(u_chordIndex)`, `int(u_kickIndex)`, `u_notePitch`) OR discrete `int(mod(u_phrase2Bar, ...))` 1-frame branch cuts inside a phrase shader! (All transitions between `四八拍` phrases are handled by the GPU Dual-FBO Silk Crossfader; evolution within a `四八拍` uses smooth continuous `u_secProgress` morphs!)
 
 ## 4. IRON LAW #3 — EMOTIONAL PROGRESSION (`递进`, `progression_stage 1..10`) & 3D CALL-AND-RESPONSE (`呼应`)
-- **Stage 1–2 (Intimate Opening / Stripped Breakdown `四八拍 1`)**: Restrain active blocks to **25%–50%** of the room! Leave outer beams (`Z1, Z6`), Corridor Wings (`L/R_WING`), and outer `Q` columns dark (`0.00–0.025`) so later phrases have dramatic room to grow! Example: inner Front Wall `Q3..Q7 + Q16..Q12` plays `qPianoChordPairs` while Center Ceiling `Z3+Z4` breathes `zVocalBreath`.
-- **Stage 3–5 (Expanding Dialogue & Groove Verse `四八拍`s)**: Unlock `Z2+Z5`, `#32 后` Rear Wall (`u_stemVocalEcho` / `u_stemPianoEcho`), and `L_WING/R_WING` (`u_stemSnare`) so Front ↔ Ceiling ↔ Rear hold a clear musical conversation (`呼应`)!
+- **Stage 1–2 (Intimate Opening / Stripped Breakdown `四八拍 1`)**: Restrain active blocks to **25%–50%** of the room! Leave outer beams (`Z1, Z6`), Corridor Wings (`L/R_WING`), and outer `Q` columns dark (`0.00–0.025`) so later phrases have dramatic room to grow! Example: inner Front Wall `Q3..Q7 + Q16..Q12` plays `qPianoChordPairs` while Center Ceiling `Z3+Z4` uses `zPianoSymmetric(blk.gridRow)`.
+- **Stage 3–5 (Expanding Dialogue & Groove Verse `四八拍`s)**: Unlock `Z2+Z5`, `#32 后` Rear Wall (`u_stemSnareEcho` / `u_stemPianoEcho`), and `L_WING/R_WING` (`u_stemSnare`) so Front ↔ Ceiling ↔ Rear hold a clear musical conversation (`呼应`)!
 - **Stage 6–7 (Buildup / Riser `四八拍`s)**: Progressive `Z6 → Z1` spatial climb (`beamAdditiveStack`) **multiplicatively pulsed** by `(0.25 + 0.75 * max(u_stemSnare, max(u_stemKick, u_stemPiano)))` so every snare roll and synth arpeggio drives the tension upward!
-- **Stage 8–9 (Primary Drop `四八拍 1 → 2`)**: Full-canopy high-contrast impact! `Z1..Z6` shoots `zKickWave(blk.gridRow)` shockwaves + symmetric showpiece waves gated by live `drums_kick + piano_synth + bass_groove`; `四八拍 2` escalates further with `vocals_lead` / `piano_synth` soaring counter-beams!
+- **Stage 8–9 (Primary Drop `四八拍 1 → 2`)**: Full-canopy high-contrast impact! `Z1..Z6` shoots `zKickWave(blk.gridRow)` shockwaves + symmetric showpiece waves gated by live `drums_kick + piano_synth + bass_groove`; `四八拍 2` escalates further with `drums_hihat` / `piano_synth` soaring counter-beams!
 - **Stage 10 (`is_ultimate_climax == true`)**: Total 29-block architectural transcendence + Xenon White `W = pow(zKickWave(blk.gridRow), 1.4) * 0.92 * crestMask` on kick crests!
 
 ## 5. IRON LAW #4 — HIGH-PURITY LUMINOUS PALETTES & RAZOR-SHARP CONTRAST

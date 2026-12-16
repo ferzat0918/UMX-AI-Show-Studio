@@ -285,6 +285,7 @@ def _ensure_job_artnet_and_audio(job_id: str) -> tuple[str, str]:
                     output_dir=job_dir,
                     export_videos=False,
                     export_artnet_only=True,
+                    legacy_vocals="audio_routing" not in manifest,
                 )
 
     artnet_url = f"{STUDIO_LAN_URL}/jobs/{job_id}/output/artnet_dmx_60fps.bin.gz"

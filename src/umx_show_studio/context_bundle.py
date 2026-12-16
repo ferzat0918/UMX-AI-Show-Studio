@@ -20,6 +20,10 @@ from .config import (
     CONTEXT_DIR,
     ENABLE_NATIVE_AUDIO_CONTEXT,
 )
+from .membrane_routing import (
+    MEMBRANE_ROUTE, has_vocal_cue, instrumental_audio_path, membrane_acoustics,
+    membrane_metadata, membrane_section,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,21 +110,30 @@ def get_full_track_audio_attachment(
     output_dir: str | Path | None = None,
     duration_sec: float | None = None,
 ) -> list[dict[str, str]]:
-    """Return a cached inline base64 MP3 attachment for the complete source track."""
+    """Original mix for song research only."""
     if not ENABLE_NATIVE_AUDIO_CONTEXT:
         return []
     src = resolve_best_source_audio(audio_path, output_dir)
     if src is None:
         return []
+    return _full_mp3(src, _audio_cache_dir(output_dir), duration_sec, "FULL SONG COMPLETE SOURCE AUDIO")
 
-    cache_dir = _audio_cache_dir(output_dir)
+
+def _cache_valid(src: Path, cached: Path) -> bool:
+    try:
+        stat = cached.stat()
+        return stat.st_size > 256 and stat.st_mtime_ns >= src.stat().st_mtime_ns
+    except FileNotFoundError:
+        return False
+
+
+def _full_mp3(src: Path, cache_dir: Path, duration_sec: float | None, label: str) -> list[dict[str, str]]:
     is_long = bool(duration_sec and duration_sec > 1140.0)
     bitrate = "48k" if is_long else AUDIO_FULL_BITRATE
     out_file = cache_dir / f"full_track_{AUDIO_SAMPLE_RATE}_{bitrate}.mp3"
 
     with _AUDIO_LOCK:
-        need_build = not (out_file.exists() and out_file.stat().st_size > 256)
-        if need_build:
+        if not _cache_valid(src, out_file):
             cmd = ["-i", str(src)]
             if is_long:
                 cmd.extend(["-t", "1140"])
@@ -137,24 +150,27 @@ def get_full_track_audio_attachment(
     dur_label = f"{duration_sec:.1f}s complete track" if duration_sec else "complete track"
     return [
         {
-            "label": f"FULL SONG COMPLETE SOURCE AUDIO ({dur_label})",
+            "label": f"{label} ({dur_label})",
             "data_url": f"data:audio/mpeg;base64,{b64}",
         }
     ]
 
 
-def get_section_audio_attachments(
-    audio_path: str | Path | None,
+def get_membrane_audio_attachments(
     output_dir: str | Path | None,
-    section: dict[str, Any],
     total_duration_sec: float | None = None,
+    section: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
-    """Return [full_song_attachment, exact_section_slice_attachment] for section programming."""
-    if not ENABLE_NATIVE_AUDIO_CONTEXT:
+    """No original-mix fallback, including cache hits, retries and text-only jobs."""
+    if not ENABLE_NATIVE_AUDIO_CONTEXT or not output_dir:
         return []
-    attachments = get_full_track_audio_attachment(audio_path, output_dir, total_duration_sec)
-    src = resolve_best_source_audio(audio_path, output_dir)
-    if src is None:
+    src = instrumental_audio_path(output_dir)
+    if not src.is_file() or src.stat().st_size <= 44:
+        return []
+    cache_dir = src.parent / MEMBRANE_ROUTE
+    cache_dir.mkdir(exist_ok=True)
+    attachments = _full_mp3(src, cache_dir, total_duration_sec, "INSTRUMENTAL ACCOMPANIMENT")
+    if section is None:
         return attachments
 
     sid = str(section.get("section_id", "sec"))
@@ -162,13 +178,11 @@ def get_section_audio_attachments(
     s1 = float(section.get("end_sec", s0 + 15.0))
     dur = max(0.5, s1 - s0)
 
-    cache_dir = _audio_cache_dir(output_dir)
     safe_sid = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in sid)
-    slice_file = cache_dir / f"slice_{safe_sid}_{s0:.2f}_{s1:.2f}.mp3"
+    slice_file = cache_dir / f"slice_{safe_sid}_{s0:.3f}_{s1:.3f}_{AUDIO_SAMPLE_RATE}_{AUDIO_SLICE_BITRATE}.mp3"
 
     with _AUDIO_LOCK:
-        need_build = not (slice_file.exists() and slice_file.stat().st_size > 256)
-        if need_build:
+        if not _cache_valid(src, slice_file):
             cmd = [
                 "-ss",
                 f"{s0:.3f}",
@@ -193,7 +207,7 @@ def get_section_audio_attachments(
         return attachments
 
     label = (
-        f"TARGET SECTION '{sid}' EXACT AUDIO SLICE "
+        f"TARGET SECTION '{sid}' INSTRUMENTAL AUDIO SLICE "
         f"({s0:.2f}s..{s1:.2f}s, duration={dur:.2f}s, role={section.get('role')}, "
         f"bars={section.get('start_bar')}..{section.get('end_bar')}, "
         f"progression_stage={section.get('progression_stage')}/10; "
@@ -209,7 +223,7 @@ def get_section_audio_attachments(
 
 
 def _load_npz_cached(npz_path: Path) -> dict[str, np.ndarray]:
-    key = str(npz_path)
+    key = f"{npz_path}:{npz_path.stat().st_mtime_ns}"
     with _NPZ_LOCK:
         cached = _NPZ_CACHE.get(key)
         if cached is not None:
@@ -222,7 +236,6 @@ def _load_npz_cached(npz_path: Path) -> dict[str, np.ndarray]:
         "stem_bass",
         "stem_piano",
         "piano_voices",
-        "stem_vocal",
         "power_curve",
         "riser_slope",
         "note_pitch",
@@ -232,6 +245,8 @@ def _load_npz_cached(npz_path: Path) -> dict[str, np.ndarray]:
     )
     loaded: dict[str, np.ndarray] = {}
     with np.load(npz_path) as data:
+        if "membrane_route" not in data.files or str(data["membrane_route"]) != MEMBRANE_ROUTE:
+            return {}  # Old power and beat curves include the original mix.
         for k in wanted:
             if k in data:
                 loaded[k] = np.array(data[k])
@@ -246,7 +261,7 @@ def extract_section_npz_telemetry(
     features_npz_path: str | Path | None,
     section: dict[str, Any],
 ) -> dict[str, Any]:
-    """Extract compact bar-by-bar 4-stem envelope telemetry and exact drum hit offsets from features_60fps.npz."""
+    """Extract bar-by-bar instrumental envelopes and exact drum hit offsets."""
     if not features_npz_path:
         return {}
     p = Path(features_npz_path)
@@ -310,12 +325,10 @@ def extract_section_npz_telemetry(
                         "drums_hihat": _seg_stat("stem_hihat", mask, "max"),
                         "bass_groove": _seg_stat("stem_bass", mask, "max"),
                         "piano_synth": _seg_stat("stem_piano", mask, "max"),
-                        "vocals_lead": _seg_stat("stem_vocal", mask, "max"),
                     },
                     "stem_means": {
                         "bass_groove": _seg_stat("stem_bass", mask, "mean"),
                         "piano_synth": _seg_stat("stem_piano", mask, "mean"),
-                        "vocals_lead": _seg_stat("stem_vocal", mask, "mean"),
                     },
                     "piano_voices_peaks": pv_peaks,
                 }
@@ -335,7 +348,7 @@ def extract_section_npz_telemetry(
         )
 
         return {
-            "bar_by_bar_4stem_envelope": bars,
+            "bar_by_bar_instrument_envelope": bars,
             "kick_hit_offsets_sec": kick_offsets,
             "snare_hit_offsets_sec": snare_offsets,
         }
@@ -361,14 +374,12 @@ def load_compact_ceiling_topology() -> dict[str, Any]:
 
 
 def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
-    """Package ALL upstream analyzed information (identity, dossier, lyrics, global/local acoustics, topology, score, neighbors, telemetry, revision context)."""
-    section = payload["section"]
+    """Build the instrument-only view, including neighboring phrases and revisions."""
+    section = membrane_section(payload["section"])
     contract = payload["contract"]
     sid = section["section_id"]
-    s0 = float(section.get("start_sec", 0.0))
-    s1 = float(section.get("end_sec", s0 + 15.0))
 
-    acoustic = payload.get("acoustic") or {}
+    acoustic = membrane_acoustics(payload.get("acoustic") or {})
     all_sections: list[dict[str, Any]] = acoustic.get("sections") or []
     score = payload.get("master_visual_score") or {}
     all_contracts: list[dict[str, Any]] = score.get("section_contracts") or []
@@ -391,22 +402,6 @@ def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
             "contract": contracts_by_id.get(ns.get("section_id")),
         }
 
-    # Full & section-local synced lyrics
-    all_lyrics: list[dict[str, Any]] = payload.get("lyrics") or []
-    section_lyrics = []
-    for line in all_lyrics:
-        ls = float(line.get("start_sec", 0.0))
-        le = float(line.get("end_sec", ls))
-        if le >= (s0 - 0.5) and ls <= (s1 + 0.5):
-            section_lyrics.append(
-                {
-                    "start_sec": line.get("start_sec"),
-                    "end_sec": line.get("end_sec"),
-                    "offset_in_section_sec": round(ls - s0, 2),
-                    "text": line.get("text", ""),
-                }
-            )
-
     # Global acoustic overview + macro outline of every section
     sections_outline = [
         {
@@ -424,7 +419,6 @@ def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
             "dominant_stem": s.get("dominant_stem"),
             "active_stems": s.get("active_stems"),
             "stem_activities": s.get("stem_activities"),
-            "lyrics_excerpt": s.get("lyrics_excerpt", ""),
         }
         for s in all_sections
     ]
@@ -438,7 +432,6 @@ def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
         "snare_count": acoustic.get("snare_count"),
         "hihat_count": acoustic.get("hihat_count"),
         "melody_onset_count": acoustic.get("melody_onset_count"),
-        "vocal_ratio": acoustic.get("vocal_ratio"),
         "overall_energy": acoustic.get("overall_energy"),
         "key_moments": acoustic.get("key_moments") or [],
         "full_song_sections_outline": sections_outline,
@@ -449,12 +442,7 @@ def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
     bundle: dict[str, Any] = {
         "section_id": sid,
         "attempt": int(payload.get("attempt", 1)),
-        "song_identity": payload.get("song_identity") or {},
-        "cultural_dossier": payload.get("dossier") or {},
-        "lyrics_context": {
-            "current_section_synced_lyrics": section_lyrics,
-            "full_song_synced_lyrics": all_lyrics,
-        },
+        **membrane_metadata(payload.get("song_identity") or {}, payload.get("dossier") or {}),
         "global_acoustic_analysis": global_acoustic,
         "ceiling_membrane_topology": load_compact_ceiling_topology(),
         "master_visual_score_context": {
@@ -476,13 +464,13 @@ def build_programmer_context_bundle(payload: dict[str, Any]) -> dict[str, Any]:
     prev_metrics = payload.get("prev_metrics") or {}
     prev_program = payload.get("prev_program") or {}
 
-    if prev_error:
+    if prev_error and not has_vocal_cue(prev_error):
         bundle["FIX_COMPILE_ERROR_URGENT"] = prev_error
-    if critic_feedback:
+    if critic_feedback and not has_vocal_cue(critic_feedback):
         bundle["CRITIC_REVISION_DIRECTIVES"] = critic_feedback
     if prev_metrics:
         bundle["previous_optical_metrics"] = prev_metrics
-    if (prev_error or critic_feedback) and prev_program:
+    if (prev_error or critic_feedback) and prev_program and not has_vocal_cue(str(prev_program)):
         bundle["previous_glsl_attempt"] = {
             "ceiling_glsl": prev_program.get("ceiling_glsl", ""),
             "front_wall_glsl": prev_program.get("front_wall_glsl", ""),

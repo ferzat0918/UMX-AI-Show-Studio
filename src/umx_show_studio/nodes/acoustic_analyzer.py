@@ -10,10 +10,12 @@ from typing import Any
 
 import librosa
 import numpy as np
+from scipy.io import wavfile
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import butter, find_peaks, sosfiltfilt
 
-from ..config import RENDER_FPS
+from ..config import ENABLE_NATIVE_AUDIO_CONTEXT, RENDER_FPS
+from ..membrane_routing import MEMBRANE_ROUTE, instrumental_audio_path
 from ..state import AcousticSummary, SectionSpec, ShowProjectState
 
 logger = logging.getLogger(__name__)
@@ -178,7 +180,6 @@ def _subdivide_into_4x8_phrases(
     stem_hihat: np.ndarray,
     stem_bass: np.ndarray,
     stem_piano: np.ndarray,
-    stem_vocal: np.ndarray,
     kick_times: np.ndarray,
     snare_times: np.ndarray,
     duration: float,
@@ -186,7 +187,7 @@ def _subdivide_into_4x8_phrases(
     """
     Subdivide macro musical acts into beat/downbeat-snapped 四八拍 (8-bar / 32-beat, ~13-19s) phrases,
     preserving exact kick-snapped macro endpoints (e.g. Drop 1 & Ultimate Climax) and attaching
-    deterministic progression_stage (1..10) + measured per-phrase Live 4-Stem activities.
+    deterministic progression_stage (1..10) + instrument-only activity for each phrase.
     """
     phrase_target = float(np.clip(32.0 * beat_period, 13.0, 18.5))
     bar_times = downbeats if len(downbeats) >= 4 else np.linspace(0.0, duration, max(8, int(duration / 2.0)))
@@ -241,21 +242,24 @@ def _subdivide_into_4x8_phrases(
                 seg = arr[m]
                 return round(float(np.clip(0.65 * np.percentile(seg, 90) + 0.35 * np.mean(seg), 0.0, 1.0)), 3)
 
-            stem_acts = {
-                "drums_kick": _stem_act(stem_kick),
-                "drums_snare": _stem_act(stem_snare),
-                "drums_hihat": _stem_act(stem_hihat),
-                "bass_groove": _stem_act(stem_bass),
-                "piano_synth": _stem_act(stem_piano),
-                "vocals_lead": _stem_act(stem_vocal),
+            instruments = {
+                "drums_kick": stem_kick, "drums_snare": stem_snare, "drums_hihat": stem_hihat,
+                "bass_groove": stem_bass, "piano_synth": stem_piano,
             }
+            stem_acts = {k: _stem_act(signal) for k, signal in instruments.items()}
             active_stems = [k for k, v in sorted(stem_acts.items(), key=lambda kv: kv[1], reverse=True) if v >= 0.16]
             if not active_stems:
-                top_k = max(stem_acts.items(), key=lambda kv: kv[1])[0]
-                active_stems = [top_k]
+                # A sparse hit may fall below the 90th percentile. Never invent
+                # a kick in an a cappella phrase or a completely silent bar.
+                peaks = {k: float(np.max(signal[m])) for k, signal in instruments.items()}
+                best = max(peaks, key=peaks.get)
+                if peaks[best] >= 0.16:
+                    active_stems = [best]
 
             # Deterministic 1..10 emotional progression stage for true 递进
             role = msec.role
+            if not active_stems and role == "drop_chorus":
+                role = "breakdown"
             p_num = p_i + 1
             if role == "intro":
                 stage = 1 if p_num == 1 else 3
@@ -297,10 +301,10 @@ def _subdivide_into_4x8_phrases(
                     snare_density_hz=round(float(np.sum((snare_times >= p0) & (snare_times < p1)) / p_dur), 3),
                     vocal_energy=round(float(np.clip(np.mean(vocal_pure[m]), 0.0, 1.0)), 3),
                     spectral_brightness=round(float(np.clip(np.mean(seg_cent), 0.0, 1.0)), 3),
-                    energy_tier=msec.energy_tier,
-                    climax_rank=msec.climax_rank,
-                    is_ultimate_climax=msec.is_ultimate_climax,
-                    dominant_stem=active_stems[0],
+                    energy_tier=msec.energy_tier if active_stems else 1,
+                    climax_rank=msec.climax_rank if active_stems else 0,
+                    is_ultimate_climax=msec.is_ultimate_climax and bool(active_stems),
+                    dominant_stem=active_stems[0] if active_stems else "rest",
                     sub_bass_mean=round(float(np.clip(np.mean(sub_bass[m]), 0.0, 1.0)), 3),
                     drums_energy=round(float(np.clip(np.mean(drums_curve[m]), 0.0, 1.0)), 3),
                     harmonic_energy=round(float(np.clip(np.mean(harmonic_curve[m]), 0.0, 1.0)), 3),
@@ -384,7 +388,7 @@ def _run_demucs_4stem(audio_path: Path, stems_root: Path) -> dict[str, Path]:
 
 
 def _detect_lighting_sections(
-    y_full: np.ndarray,
+    y_instrumental: np.ndarray,
     y_bass: np.ndarray,
     y_other: np.ndarray,
     sr: int,
@@ -397,7 +401,6 @@ def _detect_lighting_sections(
     rms_curve: np.ndarray,
     drums_curve: np.ndarray,
     sub_bass: np.ndarray,
-    vocal_curve: np.ndarray,
     harmonic_curve: np.ndarray,
     high_air: np.ndarray,
     centroid_curve: np.ndarray,
@@ -407,7 +410,7 @@ def _detect_lighting_sections(
 ) -> list[SectionSpec]:
     """
     Phase-aligned Half-Bar Multi-Band Novelty + Beat/Kick-Exact Drop-Impact + Dynamic-Range-Aware Climax Segmenter.
-    Accurately pinpoints piano/vocal intros, buildups, pre-drop countdown valleys, drop impacts, post-drop verses,
+    Accurately pinpoints instrumental intros, buildups, pre-drop countdown valleys, drop impacts, post-drop verses,
     atmospheric breakdowns, ultimate climaxes, and outros across EDM, Pop, Club House, and Orchestral tracks.
     """
     nh = len(halfbars)
@@ -423,7 +426,7 @@ def _detect_lighting_sections(
 
     hb_end = np.append(halfbars[1:], duration)
     chroma = librosa.feature.chroma_cqt(y=y_other + 0.4 * y_bass, sr=sr, hop_length=512)
-    mfcc = librosa.feature.mfcc(y=y_full, sr=sr, n_mfcc=8, hop_length=512)
+    mfcc = librosa.feature.mfcc(y=y_instrumental, sr=sr, n_mfcc=8, hop_length=512)
     ft = librosa.frames_to_time(np.arange(chroma.shape[1]), sr=sr, hop_length=512)
     mfcc_n = librosa.util.normalize(mfcc, axis=1)
 
@@ -443,16 +446,15 @@ def _detect_lighting_sections(
             tt = float(np.mean(rms_curve[m]))
             dr = float(np.mean(drums_curve[m]))
             sb = float(np.mean(sub_bass[m]))
-            vc = float(np.mean(vocal_curve[m]))
             hm = float(np.mean(harmonic_curve[m]))
             hi = float(np.mean(high_air[m]))
         else:
-            pw = tt = dr = sb = vc = hm = hi = 0.0
+            pw = tt = dr = sb = hm = hi = 0.0
         hb_pow[i] = pw
         hb_drm[i] = dr
         hb_sub[i] = sb
         F_rows.append(np.concatenate([
-            np.array([2.6 * pw, 2.2 * dr, 2.2 * sb, 1.8 * tt, 1.3 * vc, 1.3 * hm, 1.1 * hi], dtype=np.float32),
+            np.array([2.6 * pw, 2.2 * dr, 2.2 * sb, 1.8 * tt, 1.3 * hm, 1.1 * hi], dtype=np.float32),
             0.50 * ch_v.astype(np.float32),
             0.40 * mf_v.astype(np.float32),
         ]))
@@ -548,7 +550,6 @@ def _detect_lighting_sections(
             "e_peak": float(np.percentile(seg_rms, 95)),
             "drm": float(np.mean(drums_curve[m])),
             "sub": float(np.mean(sub_bass[m])),
-            "voc": float(np.mean(vocal_curve[m])),
             "harm": float(np.mean(harmonic_curve[m])),
             "hi": float(np.mean(high_air[m])),
             "bright": float(np.mean(seg_cent)),
@@ -634,7 +635,6 @@ def _detect_lighting_sections(
                     e_peak=float(np.max(rms_curve[m_v])),
                     drm=float(np.mean(drums_curve[m_v])),
                     sub=float(np.mean(sub_bass[m_v])),
-                    voc=float(np.mean(vocal_curve[m_v])),
                     harm=float(np.mean(harmonic_curve[m_v])),
                 )
                 classified.append(st_b)
@@ -688,9 +688,9 @@ def _detect_lighting_sections(
         elif role == "buildup_riser":
             dom = "riser_percussion" if st["drm"] >= 0.12 else "synth_harmonic_riser"
         elif role == "pre_drop_silence":
-            dom = "vocal_hook_countdown" if st["voc"] >= 0.06 else "tension_countdown"
+            dom = "tension_countdown"
         elif st["drm"] < 0.10:
-            dom = "vocal_melodic" if st["voc"] > st["harm"] * 1.15 else "piano_harmonic"
+            dom = "piano_harmonic"
         else:
             dom = "groove_bass"
 
@@ -710,7 +710,6 @@ def _detect_lighting_sections(
                 riser_slope=round(float(st["slope"]), 3),
                 kick_density_hz=round(float(st["k_dens"]), 3),
                 snare_density_hz=round(float(st["s_dens"]), 3),
-                vocal_energy=round(float(np.clip(st["voc"], 0.0, 1.0)), 3),
                 spectral_brightness=round(float(np.clip(st["bright"], 0.0, 1.0)), 3),
                 energy_tier=e_tier,
                 climax_rank=c_rank,
@@ -767,9 +766,18 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
 
     y_drums, y_bass, y_vocals, y_other = _fit(y_drums), _fit(y_bass), _fit(y_vocals), _fit(y_other)
 
+    # All membrane inputs, including indirect ones like section cuts and
+    # global energy, share the exact same time-aligned instrumental mix.
+    y_instrumental = y_drums + y_bass + y_other
+    if ENABLE_NATIVE_AUDIO_CONTEXT:
+        mix_path = instrumental_audio_path(out_dir)
+        mix_path.parent.mkdir(parents=True, exist_ok=True)
+        scale = 32767.0 / max(1.0, float(np.max(np.abs(y_instrumental))))
+        wavfile.write(mix_path, sr, np.rint(y_instrumental * scale).astype(np.int16))
+
     # Beat grid extrapolated across full song (including drumless piano intros & outros)
     hop = 256
-    tempo, beat_frames = librosa.beat.beat_track(y=y_drums + 0.45 * y_full, sr=sr, hop_length=hop)
+    tempo, beat_frames = librosa.beat.beat_track(y=y_drums + 0.45 * y_instrumental, sr=sr, hop_length=hop)
     bpm = float(np.atleast_1d(tempo)[0])
     if bpm < 55.0 or bpm > 210.0:
         bpm = 120.0
@@ -793,8 +801,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     raw_hihat_times = librosa.onset.onset_detect(y=y_hihat, sr=sr, hop_length=hop_onset, units="time", backtrack=True, delta=0.10, wait=int(0.07 * sr / hop_onset))
 
     # Sensitive piano / melody onset detector (fast notes) + Human-designer chord-strike detector (>=0.72s musical cadence!)
-    y_melodic = y_other + 0.7 * y_vocals
-    oenv_raw = librosa.onset.onset_strength(y=y_melodic, sr=sr, hop_length=hop_onset)
+    oenv_raw = librosa.onset.onset_strength(y=y_other, sr=sr, hop_length=hop_onset)
     local_scale = gaussian_filter1d(np.maximum(oenv_raw, 1e-4), sigma=120.0)
     oenv_local = np.clip(oenv_raw / (local_scale * 1.8 + 0.05), 0.0, 4.0)
     melody_times = librosa.onset.onset_detect(
@@ -802,8 +809,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
         backtrack=True, delta=0.06, wait=int(0.16 * sr / hop_onset),
     )
 
-    y_chord_src = y_other + 0.35 * y_vocals
-    oenv_ch_raw = librosa.onset.onset_strength(y=y_chord_src, sr=sr, hop_length=hop_onset)
+    oenv_ch_raw = oenv_raw
     ch_scale = gaussian_filter1d(np.maximum(oenv_ch_raw, 1e-4), sigma=160.0)
     oenv_ch_local = np.clip(oenv_ch_raw / (ch_scale * 1.6 + 0.04), 0.0, 4.0)
     chord_times = librosa.onset.onset_detect(
@@ -820,7 +826,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
         rt = librosa.frames_to_time(np.arange(len(r)), sr=sr, hop_length=hop)
         return gaussian_filter1d(np.interp(t_grid, rt, r), sigma=smooth_sigma).astype(np.float32)
 
-    rms_raw = _rms_raw_on_grid(y_full, 2.0)
+    rms_raw = _rms_raw_on_grid(y_instrumental, 2.0)
     rms_total = _norm_active(rms_raw)
 
     # 10-second sliding-window locally-adaptive energy (swings 0.35..0.95 even during quiet piano intros!)
@@ -832,8 +838,8 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     sub_bass = _norm_active(bass_raw)
     drums_curve = _norm_active(_rms_raw_on_grid(y_drums, 2.0))
     harmonic_curve = _norm_active(_rms_raw_on_grid(y_other, 2.5))
-    # Smooth 60fps phrase contour for mid_vocal (sigma=6.0 = 100ms, eliminates vocal consonant/syllable twitching)
-    mid_vocal = _norm_active(_rms_raw_on_grid(y_vocals + 0.45 * y_other, 6.0))
+    # Preserve isolated voice contours for research and future LED work.
+    mid_vocal = _norm_active(_rms_raw_on_grid(y_vocals, 6.0))
     vocal_pure = _norm_active(_rms_raw_on_grid(y_vocals, 4.0))
     high_air = _norm_active(_rms_raw_on_grid(y_hihat + _bandpass(y_other, sr, 3800.0, None), 2.5))
 
@@ -850,7 +856,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     stem_hihat, hihat_times = _gated_drum_impulses(t_grid, raw_hihat_times, hihat_rms_grid, decay_sec=0.085, abs_gate=0.0045, rel_gate=0.075, smooth_sigma=0.95)
 
     # 4-Voice Real Piano/Synth Polyphonic ADSR Faders (triggered ONLY by real gated other.wav onsets; 0.0 when piano rests!)
-    oenv_other = librosa.onset.onset_strength(y=y_other, sr=sr, hop_length=hop_onset)
+    oenv_other = oenv_raw
     other_scale = gaussian_filter1d(np.maximum(oenv_other, 1e-4), sigma=130.0)
     oenv_other_norm = np.clip(oenv_other / (other_scale * 1.65 + 0.04), 0.0, 4.0)
     raw_piano_times = librosa.onset.onset_detect(
@@ -896,7 +902,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     # Composite physical show power curve (0..1)
     power_curve = np.clip(0.38 * rms_total + 0.34 * drums_curve + 0.28 * sub_bass, 0.0, 1.0).astype(np.float32)
 
-    cent = librosa.feature.spectral_centroid(y=y_full, sr=sr, hop_length=hop)[0]
+    cent = librosa.feature.spectral_centroid(y=y_instrumental, sr=sr, hop_length=hop)[0]
     cent_t = librosa.frames_to_time(np.arange(len(cent)), sr=sr, hop_length=hop)
     spectral_centroid = _norm_active(gaussian_filter1d(np.interp(t_grid, cent_t, cent), sigma=4.0))
 
@@ -909,14 +915,14 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     p_jumps = np.array([
         float(
             np.mean(power_curve[(t_grid >= bt) & (t_grid < min(duration, bt + 4.0 * beat_period))])
-            - np.mean(power_curve[(t_grid >= max(0.0, bt - 4.0 * beat_period)) & (t_grid < bt)])
+            - (np.mean(power_curve[(t_grid >= max(0.0, bt - 4.0 * beat_period)) & (t_grid < bt)]) if bt > 0 else 0.0)
         )
         for bt in beat_times
     ], dtype=np.float32)
     best_phase = int(
         np.argmax([
             float(np.mean(low_at_beats[p::4]) + 0.4 * np.mean(harm_at_beats[p::4]) + 4.0 * np.sum(np.maximum(0.0, p_jumps[p::4])))
-            for p in range(4)
+            for p in range(min(4, len(beat_times)))
         ])
     )
     downbeats = beat_times[best_phase::4]
@@ -969,6 +975,8 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     for db in downbeats:
         if db < first_chord_t - min_gap * 0.8:
             fi_db = int(np.clip(round(float(db) * RENDER_FPS), 0, n_frames - 1))
+            if local_energy[fi_db] <= 0:
+                continue
             amp = max(0.45, min(0.85, float(local_energy[fi_db]) * 0.85 + 0.35))
             pad_triggers.append((float(db), amp))
     all_triggers = sorted(pad_triggers + fader_triggers, key=lambda x: x[0])
@@ -1017,20 +1025,21 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
     vocal_ratio = round(min(1.0, vocal_rms_abs / full_rms_abs), 3)
 
     macro_sections = _detect_lighting_sections(
-        y_full, y_bass, y_other, sr, duration, beat_times, downbeats, halfbars, beat_period,
-        t_grid, rms_total, drums_curve, sub_bass, vocal_pure, harmonic_curve, high_air,
+        y_instrumental, y_bass, y_other, sr, duration, beat_times, downbeats, halfbars, beat_period,
+        t_grid, rms_total, drums_curve, sub_bass, harmonic_curve, high_air,
         spectral_centroid, power_curve, kick_times, snare_times,
     )
     sections = _subdivide_into_4x8_phrases(
         macro_sections, downbeats, halfbars, beat_period, t_grid,
         rms_total, power_curve, spectral_centroid, sub_bass, drums_curve, harmonic_curve, vocal_pure,
-        stem_kick, stem_snare, stem_hihat, stem_bass, stem_piano, stem_vocal,
+        stem_kick, stem_snare, stem_hihat, stem_bass, stem_piano,
         kick_times, snare_times, duration,
     )
 
     npz_path = out_dir / "features_60fps.npz"
     np.savez_compressed(
         npz_path,
+        membrane_route=MEMBRANE_ROUTE,
         t=t_grid,
         beat_phase=beat_phase,
         bar_phase=bar_phase,
@@ -1114,6 +1123,7 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
         "logs": [
             f"[AcousticMIR] BPM={summary.bpm}, duration={summary.duration_sec:.1f}s, "
             f"sections={len(sections)}, kicks={summary.kick_count}, snares={summary.snare_count}, "
-            f"chords={len(chord_times)}, ultimate_climax={ult_list}, vocal_ratio={vocal_ratio}"
+            f"chords={len(chord_times)}, ultimate_climax={ult_list}, vocal_ratio={vocal_ratio}, "
+            f"membrane={MEMBRANE_ROUTE}, vocals=LED reserved"
         ],
     }

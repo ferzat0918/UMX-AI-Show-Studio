@@ -18,6 +18,7 @@ from scipy.optimize import nnls
 
 from .config import CONTEXT_DIR, MEMBRANE_H, MEMBRANE_W, RENDER_FPS
 from .glsl_lib import VERTEX_SHADER_SRC, build_membrane_fragment_shader
+from .membrane_routing import MEMBRANE_ROUTE
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +72,12 @@ def _get_diffusion_lut() -> dict[str, np.ndarray]:
 
 def validate_membrane_shader(membrane_body: str) -> tuple[bool, str]:
     """Compile Ceiling Membrane GLSL shader in headless ModernGL; returns (ok, error_message)."""
-    ctx = create_egl_context()
     try:
         m_src = build_membrane_fragment_shader(membrane_body)
+    except ValueError as exc:
+        return False, str(exc)
+    ctx = create_egl_context()
+    try:
         try:
             m_prog = ctx.program(vertex_shader=VERTEX_SHADER_SRC, fragment_shader=m_src)
             m_prog.release()
@@ -146,14 +150,14 @@ def _draw_ceiling_studio_frame(
     bpm: float,
     sec_progress: float,
     stem_kick: float,
-    stem_snare_hat: float,
+    stem_snare: float,
+    stem_hihat: float,
     stem_bass: float,
     stem_piano: float,
-    stem_vocal: float,
     routing_lines: list[str],
     lyric_text: str,
 ) -> np.ndarray:
-    """Compose crisp 1280x720 60fps Dedicated Ceiling Stretch-Membrane Master Monitor with Live 4-Stem HUD."""
+    """Compose the studio monitor with five live instrumental meters."""
     canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
     canvas[:, :] = (8, 9, 12)
 
@@ -232,19 +236,19 @@ def _draw_ceiling_studio_frame(
         if bw > 0:
             cv2.rectangle(canvas, (bx0, zy - 10), (bx0 + bw, zy + 2), zcol, -1)
 
-    # 4. RIGHT PANEL: Real Separated Live 4-Stem Drivers + Current 4x8 Routing Matrix
+    # 4. RIGHT PANEL: Instrumental Drivers + Current 4x8 Routing Matrix
     rx0, ry0, rw, rh = 874, 56, 378, 644
     cv2.rectangle(canvas, (rx0, ry0), (rx0 + rw, ry0 + rh), (14, 16, 22), -1)
     cv2.rectangle(canvas, (rx0, ry0), (rx0 + rw, ry0 + rh), (48, 54, 66), 1)
-    cv2.putText(canvas, "LIVE 4-STEM ACOUSTIC DRIVERS", (rx0 + 16, ry0 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (8, 252, 218), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "MEMBRANE INSTRUMENTS", (rx0 + 16, ry0 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (8, 252, 218), 1, cv2.LINE_AA)
 
     stage_label = f"STAGE {progression_stage}/10 PHRASE" + (" [XFADE]" if in_crossfade else "")
     meters = [
         ("1. DRUMS: KICK", stem_kick, (8, 252, 218)),
-        ("2. DRUMS: SNARE / HAT", stem_snare_hat, (255, 85, 145)),
-        ("3. BASS STEM (GROOVE)", stem_bass, (255, 165, 35)),
-        ("4. PIANO / SYNTH STEM", stem_piano, (40, 220, 255)),
-        ("5. VOCAL LEAD STEM", stem_vocal, (220, 120, 255)),
+        ("2. DRUMS: SNARE", stem_snare, (255, 85, 145)),
+        ("3. DRUMS: HI-HAT", stem_hihat, (220, 120, 255)),
+        ("4. BASS STEM (GROOVE)", stem_bass, (255, 165, 35)),
+        ("5. PIANO / SYNTH STEM", stem_piano, (40, 220, 255)),
         (stage_label, sec_progress, (255, 1, 114)),
     ]
     for mi, (mlabel, mval, mcol) in enumerate(meters):
@@ -284,12 +288,24 @@ def render_ceiling_show(
     output_dir: Path,
     export_videos: bool = True,
     export_artnet_only: bool = False,
+    *,
+    legacy_vocals: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """
     Render all ceiling membrane sections at 60fps on headless ModernGL GPU, compute true per-panel
     active peak luminance & spatial coverage metrics, and export H.264 MP4s.
     """
-    feats = np.load(str(features_npz_path))
+    if legacy_vocals and not export_artnet_only:
+        raise ValueError("旧版人声通道仅允许用于已完成节目的 Art-Net 回填。")
+    with np.load(features_npz_path) as source:
+        if legacy_vocals:
+            if "membrane_route" in source.files:
+                raise ValueError("新版灯膜特征不能使用旧版人声通道。")
+        elif "membrane_route" not in source.files or str(source["membrane_route"]) != MEMBRANE_ROUTE:
+            raise ValueError("灯膜需要独立的伴奏特征，请重新分析音频。")
+        # Load once, keeping LED-only arrays out of every new render and metric.
+        reserved = {"stem_vocal", "stem_vocal_echo", "mid_vocal"}
+        feats = {k: source[k] for k in source.files if legacy_vocals or k not in reserved}
     t_arr = feats["t"]
     n_frames = len(t_arr)
     dur_sec = float(t_arr[-1]) + (1.0 / RENDER_FPS) if n_frames else 1.0
@@ -330,7 +346,7 @@ def render_ceiling_show(
         prog_data = programs_by_id[sid]
         mp = ctx.program(
             vertex_shader=VERTEX_SHADER_SRC,
-            fragment_shader=build_membrane_fragment_shader(prog_data["membrane_glsl_body"]),
+            fragment_shader=build_membrane_fragment_shader(prog_data["membrane_glsl_body"], legacy_vocals=legacy_vocals),
         )
         if "u_blockMask" in mp:
             mp["u_blockMask"].value = 0
@@ -364,10 +380,10 @@ def render_ceiling_show(
 
     sec_ends = [s["end_sec"] for s in sections]
     # Precompute section-start beat/bar offsets so u_secBeat / u_secBar / u_phrase2Bar start cleanly at 0.0 per section
-    beat_idx_arr = feats["beat_index"] if "beat_index" in feats.files else np.zeros(n_frames, dtype=np.float32)
-    bar_idx_arr = feats["bar_index"] if "bar_index" in feats.files else np.zeros(n_frames, dtype=np.float32)
-    beat_phase_arr = feats["beat_phase"] if "beat_phase" in feats.files else np.zeros(n_frames, dtype=np.float32)
-    bar_phase_arr = feats["bar_phase"] if "bar_phase" in feats.files else np.zeros(n_frames, dtype=np.float32)
+    beat_idx_arr = feats["beat_index"] if "beat_index" in feats else np.zeros(n_frames, dtype=np.float32)
+    bar_idx_arr = feats["bar_index"] if "bar_index" in feats else np.zeros(n_frames, dtype=np.float32)
+    beat_phase_arr = feats["beat_phase"] if "beat_phase" in feats else np.zeros(n_frames, dtype=np.float32)
+    bar_phase_arr = feats["bar_phase"] if "bar_phase" in feats else np.zeros(n_frames, dtype=np.float32)
     sec_start_beats: dict[str, float] = {}
     sec_start_bars: dict[str, float] = {}
     for s in sections:
@@ -429,21 +445,22 @@ def render_ceiling_show(
             mx = xi
         mirror_perm[i] = coord_to_idx.get((yi, mx), i)
 
-    slot_a_arr = feats["slot_env_a"] if "slot_env_a" in feats.files else np.zeros((n_frames, 3), dtype=np.float32)
-    slot_b_arr = feats["slot_env_b"] if "slot_env_b" in feats.files else np.zeros((n_frames, 3), dtype=np.float32)
-    stem_kick_arr = feats["stem_kick"] if "stem_kick" in feats.files else feats["kick_env"]
-    stem_snare_arr = feats["stem_snare"] if "stem_snare" in feats.files else feats["snare_env"]
-    stem_hihat_arr = feats["stem_hihat"] if "stem_hihat" in feats.files else feats["hihat_env"]
-    z_kw_a_arr = feats["z_kick_wave_a"] if "z_kick_wave_a" in feats.files else np.repeat(stem_kick_arr[:, None], 3, axis=1)
-    z_kw_b_arr = feats["z_kick_wave_b"] if "z_kick_wave_b" in feats.files else np.repeat(stem_kick_arr[:, None], 3, axis=1)
-    rear_ke_arr = feats["rear_kick_echo"] if "rear_kick_echo" in feats.files else stem_kick_arr
-    snare_echo_arr = feats["stem_snare_echo"] if "stem_snare_echo" in feats.files else stem_snare_arr
-    stem_bass_arr = feats["stem_bass"] if "stem_bass" in feats.files else feats["sub_bass"]
-    stem_piano_arr = feats["stem_piano"] if "stem_piano" in feats.files else feats["harmonic_curve"]
-    piano_echo_arr = feats["stem_piano_echo"] if "stem_piano_echo" in feats.files else stem_piano_arr
-    piano_voices_arr = feats["piano_voices"] if "piano_voices" in feats.files else np.zeros((n_frames, 4), dtype=np.float32)
-    stem_vocal_arr = feats["stem_vocal"] if "stem_vocal" in feats.files else feats["mid_vocal"]
-    vocal_echo_arr = feats["stem_vocal_echo"] if "stem_vocal_echo" in feats.files else stem_vocal_arr
+    slot_a_arr = feats["slot_env_a"] if "slot_env_a" in feats else np.zeros((n_frames, 3), dtype=np.float32)
+    slot_b_arr = feats["slot_env_b"] if "slot_env_b" in feats else np.zeros((n_frames, 3), dtype=np.float32)
+    stem_kick_arr = feats["stem_kick"] if "stem_kick" in feats else feats["kick_env"]
+    stem_snare_arr = feats["stem_snare"] if "stem_snare" in feats else feats["snare_env"]
+    stem_hihat_arr = feats["stem_hihat"] if "stem_hihat" in feats else feats["hihat_env"]
+    z_kw_a_arr = feats["z_kick_wave_a"] if "z_kick_wave_a" in feats else np.repeat(stem_kick_arr[:, None], 3, axis=1)
+    z_kw_b_arr = feats["z_kick_wave_b"] if "z_kick_wave_b" in feats else np.repeat(stem_kick_arr[:, None], 3, axis=1)
+    rear_ke_arr = feats["rear_kick_echo"] if "rear_kick_echo" in feats else stem_kick_arr
+    snare_echo_arr = feats["stem_snare_echo"] if "stem_snare_echo" in feats else stem_snare_arr
+    stem_bass_arr = feats["stem_bass"] if "stem_bass" in feats else feats["sub_bass"]
+    stem_piano_arr = feats["stem_piano"] if "stem_piano" in feats else feats["harmonic_curve"]
+    piano_echo_arr = feats["stem_piano_echo"] if "stem_piano_echo" in feats else stem_piano_arr
+    piano_voices_arr = feats["piano_voices"] if "piano_voices" in feats else np.zeros((n_frames, 4), dtype=np.float32)
+    if legacy_vocals:
+        stem_vocal_arr = feats["stem_vocal"] if "stem_vocal" in feats else feats["mid_vocal"]
+        vocal_echo_arr = feats.get("stem_vocal_echo", stem_vocal_arr)
 
     def _render_phrase_frame(
         p_sec: dict[str, Any],
@@ -473,13 +490,13 @@ def render_ceiling_show(
             "u_beatPhase": float(feats["beat_phase"][fi_cur]),
             "u_barIndex": float(bar_idx_arr[fi_cur]),
             "u_beatIndex": float(beat_idx_arr[fi_cur]),
-            "u_kickIndex": float(feats["kick_index"][fi_cur]) if "kick_index" in feats.files else 0.0,
-            "u_snareIndex": float(feats["snare_index"][fi_cur]) if "snare_index" in feats.files else 0.0,
-            "u_noteIndex": float(feats["note_index"][fi_cur]) if "note_index" in feats.files else 0.0,
-            "u_chordIndex": float(feats["chord_index"][fi_cur]) if "chord_index" in feats.files else 0.0,
-            "u_chordEnv": float(feats["chord_env"][fi_cur]) if "chord_env" in feats.files else float(feats["note_env"][fi_cur]),
-            "u_localEnergy": float(feats["local_energy"][fi_cur]) if "local_energy" in feats.files else float(feats["rms"][fi_cur]),
-            "u_power": float(feats["power_curve"][fi_cur]) if "power_curve" in feats.files else float(feats["rms"][fi_cur]),
+            "u_kickIndex": float(feats["kick_index"][fi_cur]) if "kick_index" in feats else 0.0,
+            "u_snareIndex": float(feats["snare_index"][fi_cur]) if "snare_index" in feats else 0.0,
+            "u_noteIndex": float(feats["note_index"][fi_cur]) if "note_index" in feats else 0.0,
+            "u_chordIndex": float(feats["chord_index"][fi_cur]) if "chord_index" in feats else 0.0,
+            "u_chordEnv": float(feats["chord_env"][fi_cur]) if "chord_env" in feats else float(feats["note_env"][fi_cur]),
+            "u_localEnergy": float(feats["local_energy"][fi_cur]) if "local_energy" in feats else float(feats["rms"][fi_cur]),
+            "u_power": float(feats["power_curve"][fi_cur]) if "power_curve" in feats else float(feats["rms"][fi_cur]),
             "u_energyTier": float(p_sec.get("energy_tier", 3)),
             "u_isUltimateClimax": 1.0 if p_sec.get("is_ultimate_climax", False) else 0.0,
             "u_slotEnvA": (float(slot_a_arr[fi_cur, 0]), float(slot_a_arr[fi_cur, 1]), float(slot_a_arr[fi_cur, 2])),
@@ -500,15 +517,12 @@ def render_ceiling_show(
                 float(piano_voices_arr[fi_cur, 2]),
                 float(piano_voices_arr[fi_cur, 3]),
             ),
-            "u_stemVocal": float(stem_vocal_arr[fi_cur]),
-            "u_stemVocalEcho": float(vocal_echo_arr[fi_cur]),
             "u_kick": float(stem_kick_arr[fi_cur]),
             "u_snare": float(stem_snare_arr[fi_cur]),
             "u_hihat": float(stem_hihat_arr[fi_cur]),
             "u_noteEnv": float(feats["note_env"][fi_cur]),
             "u_notePitch": float(feats["note_pitch"][fi_cur]),
             "u_subBass": float(feats["sub_bass"][fi_cur]),
-            "u_midVocal": float(feats["mid_vocal"][fi_cur]),
             "u_highAir": float(feats["high_air"][fi_cur]),
             "u_riser": float(feats["riser_slope"][fi_cur]),
             "u_rms": float(feats["rms"][fi_cur]),
@@ -516,6 +530,12 @@ def render_ceiling_show(
             "u_secondaryColor": tuple(float(c) for c in p_contract["secondary_rgb"][:3]),
             "u_accentColor": tuple(float(c) for c in p_contract["accent_rgb"][:3]),
         }
+        if legacy_vocals:
+            u_map.update(
+                u_stemVocal=float(stem_vocal_arr[fi_cur]),
+                u_stemVocalEcho=float(vocal_echo_arr[fi_cur]),
+                u_midVocal=float(feats["mid_vocal"][fi_cur]),
+            )
         mp_cur, mvao_cur = compiled_mem[p_sid]
         for uk, uv in u_map.items():
             _set_uniform(mp_cur, uk, uv)
@@ -653,9 +673,7 @@ def render_ceiling_show(
                     float(stem_bass_arr[fi]),
                     float(stem_piano_arr[fi]),
                     p_v_max,
-                    float(stem_vocal_arr[fi]),
                     float(piano_echo_arr[fi]),
-                    float(vocal_echo_arr[fi]),
                     float(rear_ke_arr[fi]),
                     float(snare_echo_arr[fi]),
                     float(feats["riser_slope"][fi]) if sec["role"] == "buildup_riser" else 0.0,
@@ -698,10 +716,9 @@ def render_ceiling_show(
                     bool(sec.get("is_ultimate_climax", False)), active_xfade is not None,
                     t_val, dur_sec, bpm, sec_prog,
                     float(stem_kick_arr[fi]),
-                    max(float(stem_snare_arr[fi]), 0.75 * float(stem_hihat_arr[fi])),
+                    float(stem_snare_arr[fi]), float(stem_hihat_arr[fi]),
                     float(stem_bass_arr[fi]),
                     max(float(stem_piano_arr[fi]), float(np.max(piano_voices_arr[fi]))),
-                    float(stem_vocal_arr[fi]),
                     routing_lines_by_id.get(sid, []),
                     cur_lyric,
                 )
@@ -755,7 +772,7 @@ def render_ceiling_show(
 
         # Compute true Non-Negative Multi-Stem Live Coupling + Temporal Modulation Depth on interior frames
         iz = per_sec_interior_zones[sid]
-        X_stems = np.array(per_sec_interior_stems[sid], dtype=np.float64) if per_sec_interior_stems[sid] else np.zeros((0, 13), dtype=np.float64)
+        X_stems = np.asarray(per_sec_interior_stems[sid], dtype=np.float64)
         live_stem_coupling = 0.0
         temporal_mod_depth = 0.0
         if len(X_stems) >= 8:
@@ -812,8 +829,9 @@ def render_ceiling_show(
         min_hit_frames = 1 if len(peaks) < 10 else 3
         lit_blocks = sum(1 for cnt in per_sec_block_hits[sid].values() if cnt >= min_hit_frames)
         cum_block_pct = (lit_blocks / max(1, len(unique_bids))) * 100.0
-        dead_black = (sec["role"] not in ("pre_drop_silence", "outro")) and (active_peak < 0.25 or cov_peak < 0.005)
-        too_dim = (sec["role"] not in ("pre_drop_silence", "outro")) and (active_peak < 0.45)
+        expect_light = bool(sec.get("active_stems")) and sec["role"] not in ("pre_drop_silence", "outro")
+        dead_black = expect_light and (active_peak < 0.25 or cov_peak < 0.005)
+        too_dim = expect_light and active_peak < 0.45
 
         section_metrics[sid] = {
             "role": sec["role"],
