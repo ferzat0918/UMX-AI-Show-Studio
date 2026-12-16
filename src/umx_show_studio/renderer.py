@@ -67,8 +67,18 @@ def create_egl_context() -> moderngl.Context:
 def _get_diffusion_lut() -> dict[str, np.ndarray]:
     global _DIFFUSION_LUT_CACHE
     if _DIFFUSION_LUT_CACHE is None:
-        raw = np.load(str(CONTEXT_DIR / "panel_diffusion_lut.npz"))
-        _DIFFUSION_LUT_CACHE = {k: raw[k] for k in raw.files}
+        with np.load(CONTEXT_DIR / "panel_diffusion_lut.npz", allow_pickle=False) as raw:
+            panel = raw["panel_mask"]
+            xy = np.stack([raw["led_x_idx"], raw["led_y_idx"]], axis=-1).astype(np.int16, copy=False)
+            xy[~panel] = -1  # remap samples black outside each sealed panel.
+            base = np.full((*panel.shape, 3), (10, 12, 16), dtype=np.uint8)
+            base[panel] = (20, 22, 28)
+            _DIFFUSION_LUT_CACHE = {
+                "xy": xy, "panel": panel.astype(np.uint8), "base": base,
+                "seam": raw["seam_mask"].astype(np.uint8),
+                "frame": np.full_like(base, (46, 50, 62)),
+                "bloom": (np.arange(256, dtype=np.float32) * 0.22).astype(np.uint8),
+            }
     return _DIFFUSION_LUT_CACHE
 
 
@@ -102,36 +112,17 @@ def _render_frosted_membrane_bgr(mem_vis_rgb: np.ndarray, lut: dict[str, np.ndar
     applies frosted Gaussian diffusion strictly inside panel boundaries (zero cross-seam bleed),
     adds soft architectural bloom, and draws crisp charcoal aluminum seams.
     """
-    panel_mask = lut["panel_mask"]
-    seam_mask = lut["seam_mask"]
-    ly = lut["led_y_idx"]
-    lx = lut["led_x_idx"]
-
-    # 1. Fill each sealed panel interior from its own physical LEDs
-    filled = mem_vis_rgb[ly, lx]
-    filled[~panel_mask] = 0
-
-    # 2. Frosted acrylic/stretch-membrane diffusion strictly clipped inside each panel (fast separable kernel)
-    diffused = cv2.GaussianBlur(filled, (11, 11), 3.4)
-    diffused[~panel_mask] = 0
-
-    # 3. Fast outer architectural bloom computed at native 160x264 (9x fewer pixels) and smoothly upscaled
-    H, W = panel_mask.shape
-    bloom_small = cv2.GaussianBlur(mem_vis_rgb, (9, 9), 2.8)
-    bloom = cv2.resize(bloom_small, (W, H), interpolation=cv2.INTER_LINEAR)
-    out = np.zeros_like(diffused, dtype=np.uint8)
-    out[:, :] = (10, 12, 16)  # Dark ceiling recess background
-    out[panel_mask] = (20, 22, 28)  # Unlit frosted stretch membrane substrate
-
-    # Add diffused panel light + subtle bloom
-    out_f = out.astype(np.float32)
-    out_f[panel_mask] = np.maximum(out_f[panel_mask], diffused[panel_mask].astype(np.float32))
-    out_f += bloom.astype(np.float32) * 0.22
-    out_u8 = np.clip(out_f, 0, 255).astype(np.uint8)
-
-    # Crisp dark architectural aluminum frame around every block
-    out_u8[seam_mask] = (46, 50, 62)
-    return cv2.cvtColor(out_u8, cv2.COLOR_RGB2BGR)
+    filled = cv2.remap(mem_vis_rgb, lut["xy"], None, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+    blurred = cv2.GaussianBlur(filled, (11, 11), 3.4)
+    diffused = cv2.bitwise_and(blurred, blurred, mask=lut["panel"])
+    height, width = lut["panel"].shape
+    small = cv2.GaussianBlur(mem_vis_rgb, (9, 9), 2.8)
+    bloom = cv2.resize(small, (width, height), interpolation=cv2.INTER_LINEAR)
+    # The substrate and diffused RGB are integral, so floor after adding a positive
+    # bloom is exactly a saturating byte add of its truncated value.
+    result = cv2.add(cv2.max(lut["base"], diffused), cv2.LUT(bloom, lut["bloom"]))
+    cv2.copyTo(lut["frame"], lut["seam"], result)
+    return cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
 
 
 def _draw_ceiling_studio_frame(

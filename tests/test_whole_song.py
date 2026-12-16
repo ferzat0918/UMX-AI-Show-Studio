@@ -297,3 +297,32 @@ class WholeGraphTests(unittest.TestCase):
                 export_artnet_only=True, on_frame=abort, whole_program={"source": PROGRAM},
             )
         self.assertFalse((self.root / "output/artnet_dmx_60fps.bin.gz").exists())
+
+
+class DiffusionTests(unittest.TestCase):
+    def test_precomputed_diffusion_matches_original_pixels(self):
+        import cv2
+        from umx_show_studio.renderer import _get_diffusion_lut, _render_frosted_membrane_bgr
+        lut = _get_diffusion_lut()
+        with np.load(ROOT / "context/panel_diffusion_lut.npz") as source:
+            panel = source["panel_mask"]
+            seam = source["seam_mask"]
+            y, x = source["led_y_idx"], source["led_x_idx"]
+        h, w = panel.shape
+        rng = np.random.default_rng(29)
+        for pixels in [np.zeros((264, 160, 3), "u1"), np.full((264, 160, 3), 255, "u1"),
+                       rng.integers(0, 256, size=(264, 160, 3), dtype="u1")]:
+            filled = pixels[y, x]
+            filled[~panel] = 0
+            diffused = cv2.GaussianBlur(filled, (11, 11), 3.4)
+            diffused[~panel] = 0
+            bloom = cv2.resize(cv2.GaussianBlur(pixels, (9, 9), 2.8), (w, h), interpolation=cv2.INTER_LINEAR)
+            expected = np.full_like(diffused, (10, 12, 16), dtype="f4")
+            expected[panel] = np.maximum((20, 22, 28), diffused[panel])
+            expected = np.clip(expected + bloom.astype("f4") * 0.22, 0, 255).astype("u1")
+            expected[seam] = (46, 50, 62)
+            np.testing.assert_array_equal(_render_frosted_membrane_bgr(pixels, lut), expected[:, :, ::-1])
+        # All possible base/bloom byte combinations, including the saturation edge.
+        levels = np.arange(256, dtype="f4")
+        expected = np.clip(levels[:, None] + levels * 0.22, 0, 255).astype("u1")
+        np.testing.assert_array_equal(np.minimum(levels[:, None] + lut["bloom"], 255), expected)
