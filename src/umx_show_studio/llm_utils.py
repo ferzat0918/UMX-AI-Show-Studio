@@ -25,7 +25,7 @@ from .config import (
     LITELLM_BASE_URL,
     REASONING_EFFORT,
 )
-from .model_stream import InvalidOutput, StreamInterrupted, read_chat, read_responses
+from .model_stream import ContextExceeded, InvalidOutput, StreamInterrupted, read_chat, read_program, read_responses
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -225,3 +225,51 @@ def invoke_structured(
             model_name, schema, system_prompt, user_content, temperature, timeout, fallback_model,
             reasoning_effort, audio_attachments, deadline, progress,
         ))
+
+
+async def _program_turn(
+    params: dict[str, Any], progress: _Progress, idle_timeout: float,
+) -> tuple[str, bool, dict[str, int]]:
+    # No absolute deadline: the read timeout resets whenever the gateway sends data.
+    async with AsyncOpenAI(
+        base_url=LITELLM_BASE_URL, api_key=LITELLM_API_KEY, max_retries=0,
+        timeout=Timeout(idle_timeout, connect=20.0, write=120.0),
+    ) as client:
+        async with await client.responses.create(**params) as stream:
+            return await read_program(stream, progress.tick)
+
+
+def invoke_program(
+    model: str, system: str, text: str, audio_url: str, history: list[dict[str, str]],
+    *, idle_timeout: float = 3600,
+) -> tuple[str, bool, dict[str, int]]:
+    """Replay a single local conversation through the stateless gateway, never a reduced fallback."""
+    content = []
+    if audio_url:
+        content.append({"type": "input_audio", "audio_url": audio_url})
+    content.append({"type": "input_text", "text": text})
+    params = {
+        "model": model, "stream": True, "store": False,
+        "reasoning": {"effort": REASONING_EFFORT},
+        "input": [{"role": "system", "content": system}, {"role": "user", "content": content}, *history],
+    }
+    with _LLM_SEMAPHORE:
+        progress = _Progress("", idle_timeout, None)
+        progress.data["turn"] = 1 + sum(m["role"] == "assistant" for m in history)
+        progress.start(model, "whole_song", REASONING_EFFORT, "")
+        try:
+            text, more, usage = asyncio.run(_program_turn(params, progress, idle_timeout))
+        except (APIError, httpx.HTTPError, TimeoutError, StreamInterrupted, InvalidOutput) as exc:
+            if isinstance(exc, ContextExceeded) or getattr(exc, "code", "") == "context_length_exceeded":
+                reason = "整曲资料已超过当前模型的上下文容量"
+            elif isinstance(exc, APIStatusError) and exc.status_code == 413:
+                reason = "整曲请求超过网关允许的请求大小"
+            elif isinstance(exc, InvalidOutput):
+                reason = "模型没有返回可见程序文本"
+            else:
+                reason = _failure(exc)[0]
+            progress.finish("interrupted", reason)
+            raise RuntimeError(f"整曲编程中断，{reason}。没有删减资料或切换模型。") from None
+        progress.data.update(usage, output_chars=len(text), continuing=more)
+        progress.finish("done")
+        return text, more, usage

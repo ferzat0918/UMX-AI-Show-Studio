@@ -19,6 +19,7 @@ from scipy.optimize import nnls
 from .config import CONTEXT_DIR, MEMBRANE_H, MEMBRANE_W, RENDER_FPS
 from .glsl_lib import VERTEX_SHADER_SRC, build_membrane_fragment_shader
 from .membrane_routing import MEMBRANE_ROUTE
+from .whole_shader import build_whole_shader, music_texture
 
 logger = logging.getLogger(__name__)
 
@@ -70,10 +71,10 @@ def _get_diffusion_lut() -> dict[str, np.ndarray]:
     return _DIFFUSION_LUT_CACHE
 
 
-def validate_membrane_shader(membrane_body: str) -> tuple[bool, str]:
+def validate_membrane_shader(membrane_body: str, *, whole_song: bool = False) -> tuple[bool, str]:
     """Compile Ceiling Membrane GLSL shader in headless ModernGL; returns (ok, error_message)."""
     try:
-        m_src = build_membrane_fragment_shader(membrane_body)
+        m_src = build_whole_shader(membrane_body) if whole_song else build_membrane_fragment_shader(membrane_body)
     except ValueError as exc:
         return False, str(exc)
     ctx = create_egl_context()

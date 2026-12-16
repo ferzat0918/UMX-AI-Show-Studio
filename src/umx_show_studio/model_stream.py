@@ -119,3 +119,66 @@ async def read_chat(stream: AsyncIterable, tick: Tick) -> str:
                 raise InvalidOutput("missing output")
             return result
     raise StreamInterrupted("EOF before chat finish")
+
+
+class ContextExceeded(StreamInterrupted):
+    """The provider explicitly rejected the complete context."""
+
+
+def _text_parts(response: Any, finished: dict[int, str], pieces: dict[int, list[str]]) -> str:
+    messages = [_output_item(item) for item in _field(response, "output") or []
+                if _field(item, "type") == "message"]
+    if any(messages):
+        return "".join(text for text in messages if text)
+    # Some proxies omit output altogether. The SDK's output_text property assumes a list.
+    raw_text = response.get("output_text") if isinstance(response, dict) else None
+    return raw_text or "".join(
+        finished.get(i) or "".join(pieces.get(i, [])) for i in sorted(finished.keys() | pieces.keys())
+    )
+
+
+async def read_program(stream: AsyncIterable, tick: Tick) -> tuple[str, bool, dict[str, int]]:
+    """Read only visible message text. Incomplete output can *only* continue on an explicit length stop."""
+    finished: dict[int, str] = {}
+    pieces: dict[int, list[str]] = {}
+    async for event in stream:
+        kind = _field(event, "type", "")
+        index = _field(event, "output_index", 0) or 0
+        item = _field(event, "item")
+        response = _field(event, "response")
+        error = _field(response, "error") or _field(event, "error")
+        if _field(error, "code") == "context_length_exceeded" or _field(event, "code") == "context_length_exceeded":
+            raise ContextExceeded()
+        if kind in ("response.failed", "error") or error:
+            raise StreamInterrupted(kind)
+        if kind in ("response.completed", "response.incomplete"):
+            status = _field(response, "status")
+            more = kind == "response.incomplete"
+            if more:
+                reason = _field(_field(response, "incomplete_details"), "reason")
+                if reason != "max_output_tokens" or status not in ("incomplete", None):
+                    raise StreamInterrupted("provider did not finish")
+            elif not response or status not in (None, "completed"):
+                raise StreamInterrupted("invalid terminal status")
+            text = _text_parts(response, finished, pieces)
+            if not text.strip():
+                raise InvalidOutput("missing program text")
+            usage = _field(response, "usage")
+            observed = {k: _field(usage, k) for k in ("input_tokens", "output_tokens")
+                        if isinstance(_field(usage, k), int)}
+            tick("validating", 0)
+            return text, more, observed
+        if kind == "response.output_text.delta":
+            delta = _field(event, "delta") or ""
+            pieces.setdefault(index, []).append(delta)
+            tick("generating", len(delta))
+        elif kind in ("response.output_item.done", "response.output_text.done"):
+            value = _output_item(item) if _field(item, "type") == "message" else _field(event, "text")
+            if value:
+                finished[index] = value
+            tick("generating" if value else "processing", 0)
+        elif "reasoning" in kind or _field(item, "type") == "reasoning":
+            tick("reasoning", 0)
+        else:
+            tick("processing", 0)
+    raise StreamInterrupted("EOF before terminal event")

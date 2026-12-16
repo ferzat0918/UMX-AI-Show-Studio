@@ -106,3 +106,45 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("u_energyTier", code)
         with self.assertRaises(ValueError):
             build_whole_shader("float f = u_midVocal;")
+
+
+class DialogueTests(unittest.TestCase):
+    def test_repairs_use_same_inputs_and_full_history_without_fixed_revision_count(self):
+        from umx_show_studio.nodes import whole_programmer as programmer
+        with tempfile.TemporaryDirectory() as tmp:
+            state = song(Path(tmp))
+            state.update(whole_context.prepare_context_node(state))
+            ctx = state["song_input"].copy()
+            with patch.object(programmer, "invoke_program") as call:
+                for n in range(3):
+                    text = f"vec3 renderShow(BlockInfo b, SurfaceCoords s) {{return missing{n};}}"
+                    call.return_value = (text, False, {})
+                    before = state.get("dialogue", [])
+                    state.update(programmer.program_show_node(state))
+                    self.assertEqual(call.call_args.args[4], before)
+                    self.assertEqual(call.call_args.args[1:3], (ctx["system"], ctx["text"]))
+                    self.assertEqual(hashlib.sha256(call.call_args.args[3].encode()).hexdigest(), ctx["audio_sha256"])
+                    state.update(programmer.compile_show_node(state))
+                    self.assertTrue(state["compile_feedback"])
+                    self.assertEqual(state["dialogue"][-2], {"role": "assistant", "content": text})
+                    self.assertIn(state["compile_feedback"], state["dialogue"][-1]["content"])
+                part = "作品说明\n```glsl\nvec3 renderShow(BlockInfo b, SurfaceCoords s){return vec3("
+                call.return_value = (part, True, {})
+                state.update(programmer.program_show_node(state))
+                self.assertEqual(state["partial_reply"], part)
+                call.return_value = ("s.u, 0.0, 1.0);}\n```", False, {"input_tokens": 1234})
+                state.update(programmer.program_show_node(state))
+                self.assertEqual(len(call.call_args.args[4]), 8)
+                state.update(programmer.compile_show_node(state))
+                self.assertTrue(state["whole_program"]["compiled"])
+                self.assertEqual(state["whole_program"]["repairs"], 3)
+                self.assertEqual(state["whole_program"]["notes"], "作品说明")
+                self.assertEqual(state["context_info"]["input_tokens"], 1234)
+                self.assertEqual(state["partial_reply"], "")
+
+    def test_repeated_failed_source_stops_without_publishing(self):
+        from umx_show_studio.nodes.whole_programmer import compile_show_node
+        state = {"whole_program": {"source": "bad"}, "dialogue": []}
+        state.update(compile_show_node(state))
+        with self.assertRaisesRegex(RuntimeError, "同一份"):
+            compile_show_node(state)

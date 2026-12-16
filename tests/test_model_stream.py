@@ -296,6 +296,43 @@ class GatewayTests(unittest.TestCase):
             clips = [part["audio_url"] for part in body["input"][1]["content"] if part["type"] == "input_audio"]
             self.assertEqual(clips, ["FULL"] if i == 0 else ["INST"] if i in (1, 21) else ["INST", "SLICE"])
 
+    def test_whole_program_long_turn_does_not_downgrade_or_expire_while_active(self):
+        self.server.replies = [[
+            (0, {"type": "response.created", "response": {"id": "test", "status": "in_progress"}}),
+            (0.11, {"type": "response.output_item.added", "item": {"type": "reasoning", "summary": []}}),
+            (0.11, {"type": "response.output_text.delta", "delta": "SECRET_PROGRAM"}),
+            (0.11, {"type": "response.output_text.delta", "delta": " END"}), (0.11, completed()),
+        ]]
+        self.assertEqual(llm.invoke_program("gpt-6.3-astra", "SECRET_SYSTEM", "SECRET_CONTEXT", "SECRET_AUDIO",
+                                            [], idle_timeout=0.35), ("SECRET_PROGRAM END", False, {}))
+        self.assertEqual(len(self.server.requests), 1)
+        path, body = self.server.requests[0]
+        self.assertEqual(path, "/v1/responses")
+        self.assertEqual(body["reasoning"], {"effort": "max"})
+        self.assertFalse(body["store"])
+        self.assertTrue(body["stream"])
+        self.assertNotIn("max_output_tokens", body)
+        self.assertNotIn("tools", body)
+        self.assertNotIn("SECRET", str(self.updates))
+        self.assertIsNone(self.updates[-1]["deadline_sec"])
+        self.assertEqual(self.updates[-1]["output_chars"], 18)
+
+    def test_whole_program_only_explicit_length_stop_is_continuable(self):
+        delta = {"type": "response.output_text.delta", "delta": "vec3 renderShow("}
+        incomplete = {"type": "response.incomplete", "response": {"id": "r1", "status": "incomplete",
+                      "incomplete_details": {"reason": "max_output_tokens"}}}
+        self.server.replies = [[(0, delta), (0, incomplete)], [(0, delta)], 413, [
+            (0, {"type": "response.failed", "response": {"id": "r1", "status": "failed",
+                                                         "error": {"code": "context_length_exceeded"}}})]]
+        def invoke():
+            return llm.invoke_program("gpt-6.3-astra", "sys", "text", "clip", [])
+        self.assertEqual(invoke(), ("vec3 renderShow(", True, {}))
+        for expected in ["连接中断", "请求大小", "上下文容量"]:
+            with self.assertRaisesRegex(RuntimeError, expected):
+                invoke()
+        self.assertEqual(len(self.server.requests), 4)
+        self.assertTrue(all("clip" in str(body) for _, body in self.server.requests))
+
     def test_all_fallbacks_stream_with_no_audio_sent_to_other_models(self):
         self.server.replies = [403, 403, [(0, chat({"content": '{"color":"green"}'}, "stop"))]]
         self.assertEqual(self.call(section_id="p2").color, "green")
