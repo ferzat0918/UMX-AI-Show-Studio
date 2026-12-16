@@ -7,6 +7,7 @@ import json
 import logging
 import struct
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,7 @@ def _draw_ceiling_studio_frame(
     stem_piano: float,
     routing_lines: list[str],
     lyric_text: str,
+    whole_song: bool = False,
 ) -> np.ndarray:
     """Compose the studio monitor with five live instrumental meters."""
     canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -169,7 +171,7 @@ def _draw_ceiling_studio_frame(
     tier_tag = f"S{progression_stage}/10 *CLIMAX{xfade_tag}" if is_ultimate_climax else f"S{progression_stage}/10 T{energy_tier}{xfade_tag}"
     cv2.putText(
         canvas,
-        f"UMX 3D LIVE-STEM SHOW // {sec_label.upper()} [{tier_tag}]",
+        "UMX  //  WHOLE SONG  /  CONTINUOUS TIMELINE" if whole_song else f"UMX 3D LIVE-STEM SHOW // {sec_label.upper()} [{tier_tag}]",
         (32, 29),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.52,
@@ -204,9 +206,9 @@ def _draw_ceiling_studio_frame(
     led_y1 = hy0 + int(40.5 / 264.0 * hero_h)
     cv2.rectangle(canvas, (hx0 + 34, led_y0), (hx0 + hero_w - 22, led_y1), (80, 120, 140), 1)
     cv2.putText(canvas, "FRONT WALL: LED SCREEN SLOT", (hx0 + 106, led_y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (130, 195, 220), 1, cv2.LINE_AA)
-    cv2.putText(canvas, "CENTER CEILING HERO (Z1..Z6)", (hx0 + 106, hy0 + int(79.0 / 264.0 * hero_h)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (120, 200, 160), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "CENTER CEILING (Z1..Z6)", (hx0 + 106, hy0 + int(79.0 / 264.0 * hero_h)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (120, 200, 160), 1, cv2.LINE_AA)
     cv2.putText(canvas, "REAR ELEVATION WALL (#32)", (hx0 + 114, hy0 + int(203.0 / 264.0 * hero_h)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (140, 165, 220), 1, cv2.LINE_AA)
-    cv2.putText(canvas, "3D ARCHITECTURE: FRONT WALL + CEILING HERO + REAR WALL", (hx0 + 4, 714), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (8, 252, 218), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "3D ARCHITECTURE: FRONT WALL + CEILING + REAR WALL", (hx0 + 4, 714), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (8, 252, 218), 1, cv2.LINE_AA)
 
     # 3. MIDDLE VIEWPORT: Raw 160x264 Physical LED Matrix (240x396) + 6 Architectural Zone Meters
     mx0, my0 = 446, 56
@@ -219,9 +221,9 @@ def _draw_ceiling_studio_frame(
     zx0, zy0, zw, zh = 446, 482, 400, 218
     cv2.rectangle(canvas, (zx0, zy0), (zx0 + zw, zy0 + zh), (14, 16, 22), -1)
     cv2.rectangle(canvas, (zx0, zy0), (zx0 + zw, zy0 + zh), (48, 54, 66), 1)
-    cv2.putText(canvas, "3D ARCHITECTURAL PRIORITY HIERARCHY", (zx0 + 12, zy0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (8, 252, 218), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "ZONE LEVELS", (zx0 + 12, zy0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (8, 252, 218), 1, cv2.LINE_AA)
     zone_rows = [
-        ("1. Z1..Z6 CENTER CEILING [HERO]", zone_energies.get("Z", 0.0), (8, 252, 218)),
+        ("1. Z1..Z6 CENTER CEILING", zone_energies.get("Z", 0.0), (8, 252, 218)),
         ("2. L/R CORRIDOR CEILING", zone_energies.get("WINGS", 0.0), (0, 212, 255)),
         ("3. Q1..18 FRONT STAGE WALL", zone_energies.get("Q", 0.0), (255, 180, 30)),
         ("4. #32 REAR ELEVATION WALL", zone_energies.get("REAR", 0.0), (140, 165, 255)),
@@ -243,7 +245,7 @@ def _draw_ceiling_studio_frame(
     cv2.rectangle(canvas, (rx0, ry0), (rx0 + rw, ry0 + rh), (48, 54, 66), 1)
     cv2.putText(canvas, "MEMBRANE INSTRUMENTS", (rx0 + 16, ry0 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (8, 252, 218), 1, cv2.LINE_AA)
 
-    stage_label = f"STAGE {progression_stage}/10 PHRASE" + (" [XFADE]" if in_crossfade else "")
+    stage_label = "SONG PROGRESS" if whole_song else f"STAGE {progression_stage}/10 PHRASE" + (" [XFADE]" if in_crossfade else "")
     meters = [
         ("1. DRUMS: KICK", stem_kick, (8, 252, 218)),
         ("2. DRUMS: SNARE", stem_snare, (255, 85, 145)),
@@ -261,7 +263,11 @@ def _draw_ceiling_studio_frame(
             cv2.rectangle(canvas, (rx0 + 16, my + 8), (rx0 + 16 + bw, my + 24), mcol, -1)
 
     cv2.line(canvas, (rx0 + 16, ry0 + 362), (rx0 + rw - 16, ry0 + 362), (40, 45, 58), 1)
-    cv2.putText(canvas, "4x8 PHRASE LIVE STEM -> BLOCK ROUTING:", (rx0 + 16, ry0 + 384), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (8, 252, 218), 1, cv2.LINE_AA)
+    if whole_song:
+        routing_lines = ["FRONT WALL  Q1-Q18", "CEILING     Z1-Z6 / LEFT / RIGHT",
+                         "REAR WALL   #32", "COVES       D1 / D2"]
+    caption = "ONE PROGRAM / 29 BLOCKS" if whole_song else "4x8 PHRASE LIVE STEM -> BLOCK ROUTING:"
+    cv2.putText(canvas, caption, (rx0 + 16, ry0 + 384), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (8, 252, 218), 1, cv2.LINE_AA)
     for ri, rline in enumerate(routing_lines[:4]):
         cv2.putText(canvas, rline[:46], (rx0 + 16, ry0 + 408 + ri * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (215, 224, 238), 1, cv2.LINE_AA)
 
@@ -291,11 +297,16 @@ def render_ceiling_show(
     export_artnet_only: bool = False,
     *,
     legacy_vocals: bool = False,
+    whole_program: dict[str, Any] | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """
     Render all ceiling membrane sections at 60fps on headless ModernGL GPU, compute true per-panel
     active peak luminance & spatial coverage metrics, and export H.264 MP4s.
     """
+    whole_song = whole_program is not None
+    if whole_song and legacy_vocals:
+        raise ValueError("整曲程序不能使用旧版人声通道。")
     if legacy_vocals and not export_artnet_only:
         raise ValueError("旧版人声通道仅允许用于已完成节目的 Art-Net 回填。")
     with np.load(features_npz_path) as source:
@@ -310,6 +321,15 @@ def render_ceiling_show(
     t_arr = feats["t"]
     n_frames = len(t_arr)
     dur_sec = float(t_arr[-1]) + (1.0 / RENDER_FPS) if n_frames else 1.0
+
+    if not n_frames:
+        raise ValueError("声学分析没有可渲染的帧。")
+    if whole_song:
+        # One interval solely for reusing the export machinery. Acoustic markers are never GPU boundaries.
+        dur_sec = float(t_arr[1]) * n_frames if n_frames > 1 else 1.0 / RENDER_FPS
+        sections = [{"section_id": "whole_song", "role": "whole_song", "start_sec": 0.0, "end_sec": dur_sec}]
+        contracts_by_id = {"whole_song": {}}
+        lyrics = []
 
     mask_img = Image.open(CONTEXT_DIR / "block_id_mask.png").convert("RGBA")
     mask_np = np.array(mask_img)
@@ -342,17 +362,35 @@ def render_ceiling_show(
     mem_fbo_b = ctx.framebuffer(color_attachments=[mem_tex_b])
 
     compiled_mem: dict[str, tuple[moderngl.Program, moderngl.VertexArray]] = {}
-    for sec in sections:
-        sid = sec["section_id"]
-        prog_data = programs_by_id[sid]
-        mp = ctx.program(
-            vertex_shader=VERTEX_SHADER_SRC,
-            fragment_shader=build_membrane_fragment_shader(prog_data["membrane_glsl_body"], legacy_vocals=legacy_vocals),
-        )
-        if "u_blockMask" in mp:
-            mp["u_blockMask"].value = 0
-        mvao = ctx.simple_vertex_array(mp, vbo, "in_pos")
-        compiled_mem[sid] = (mp, mvao)
+    music_tex = None
+    try:
+        for sec in sections:
+            sid = sec["section_id"]
+            if whole_program is not None:
+                source_code = build_whole_shader(whole_program["source"])
+            else:
+                source_code = build_membrane_fragment_shader(
+                    programs_by_id[sid]["membrane_glsl_body"], legacy_vocals=legacy_vocals,
+                )
+            mp = ctx.program(vertex_shader=VERTEX_SHADER_SRC, fragment_shader=source_code)
+            _set_uniform(mp, "u_blockMask", 0)
+            if whole_song:
+                _set_uniform(mp, "u_duration", dur_sec)
+                _set_uniform(mp, "u_bpm", float(bpm))
+                _set_uniform(mp, "u_frameRate", float(RENDER_FPS))
+                _set_uniform(mp, "u_frameCount", n_frames)
+                if "u_music" in mp:
+                    pixels = music_texture(feats)
+                    height, width, _ = pixels.shape
+                    music_tex = ctx.texture((width, height), 4, pixels.tobytes(), dtype="f4")
+                    music_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+                    music_tex.use(location=1)
+                    mp["u_music"].value = 1
+            mvao = ctx.simple_vertex_array(mp, vbo, "in_pos")
+            compiled_mem[sid] = (mp, mvao)
+    except Exception:
+        ctx.release()
+        raise
 
     out_dir = output_dir / "output"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -527,10 +565,13 @@ def render_ceiling_show(
             "u_highAir": float(feats["high_air"][fi_cur]),
             "u_riser": float(feats["riser_slope"][fi_cur]),
             "u_rms": float(feats["rms"][fi_cur]),
-            "u_primaryColor": tuple(float(c) for c in p_contract["primary_rgb"][:3]),
-            "u_secondaryColor": tuple(float(c) for c in p_contract["secondary_rgb"][:3]),
-            "u_accentColor": tuple(float(c) for c in p_contract["accent_rgb"][:3]),
         }
+        if not whole_song:
+            u_map.update(
+                u_primaryColor=tuple(float(c) for c in p_contract["primary_rgb"][:3]),
+                u_secondaryColor=tuple(float(c) for c in p_contract["secondary_rgb"][:3]),
+                u_accentColor=tuple(float(c) for c in p_contract["accent_rgb"][:3]),
+            )
         if legacy_vocals:
             u_map.update(
                 u_stemVocal=float(stem_vocal_arr[fi_cur]),
@@ -575,6 +616,8 @@ def render_ceiling_show(
     step_stride = 1 if (export_videos or export_artnet_only) else 3
 
     try:
+        if export_videos and not export_artnet_only and not (mem_writer.isOpened() and prev_writer.isOpened()):
+            raise RuntimeError("无法创建灯膜视频文件。")
         for fi in range(0, n_frames, step_stride):
             t_val = float(t_arr[fi])
             s_idx = 0
@@ -721,14 +764,14 @@ def render_ceiling_show(
                     float(stem_bass_arr[fi]),
                     max(float(stem_piano_arr[fi]), float(np.max(piano_voices_arr[fi]))),
                     routing_lines_by_id.get(sid, []),
-                    cur_lyric,
+                    cur_lyric, whole_song=whole_song,
                 )
                 prev_writer.write(mon)
+            if on_frame and ((fi + 1) % RENDER_FPS == 0 or fi == n_frames - 1):
+                on_frame(fi + 1, n_frames)
     finally:
         if artnet_gz is not None:
             artnet_gz.close()
-            if artnet_tmp_path.exists():
-                artnet_tmp_path.replace(artnet_gz_path)
         if mem_writer:
             mem_writer.release()
         if prev_writer:
@@ -740,6 +783,8 @@ def render_ceiling_show(
         mem_tex_b.release()
         mem_fbo.release()
         mem_tex.release()
+        if music_tex is not None:
+            music_tex.release()
         block_tex.release()
         vbo.release()
         ctx.release()
@@ -770,6 +815,16 @@ def render_ceiling_show(
         corr = 0.0
         if len(means) > 5 and np.std(means) > 1e-4 and np.std(kicks) > 1e-4:
             corr = float(np.corrcoef(means, kicks)[0, 1])
+
+        if whole_song:
+            section_metrics[sid] = {
+                "frame_count": n_frames, "fps": RENDER_FPS,
+                "whole_ceiling_mean_luma": round(float(np.mean(means)), 4),
+                "active_peak_luma": round(float(np.percentile(peaks, 95)), 4),
+                "spatial_coverage_mean_pct": round(float(np.mean(covs)) * 100, 1),
+                "mean_optical_flux": round(float(np.mean(fluxes)), 5),
+            }
+            continue
 
         # Compute true Non-Negative Multi-Stem Live Coupling + Temporal Modulation Depth on interior frames
         iz = per_sec_interior_zones[sid]
@@ -891,4 +946,7 @@ def render_ceiling_show(
             "artnet_stream": str(artnet_gz_path),
         }
 
+    # Never publish a partial frame stream if a render or either encoder fails.
+    if artnet_gz is not None:
+        artnet_tmp_path.replace(artnet_gz_path)
     return section_metrics, exported

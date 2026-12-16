@@ -16,6 +16,8 @@ def begin_step(job: dict, name: str) -> None:
     if name == job.get("current_node") and job.get("progress"):
         return
     done = job.setdefault("completed_nodes", [])
+    if name == "program_show" and "compile_show" in done:
+        done.remove("compile_show")
     if name in done:  # A compiler or critic can request a new batch of sections.
         done.remove(name)
     job["current_node"] = name
@@ -37,7 +39,10 @@ def _model_event(job: dict, event: dict) -> bool:
     if phase == "done":
         calls.pop(slot, None)
         elapsed = max(0, round(time.time() - event["started_at"]))
-        job["logs"].append(f"[AI] {label} · 已通过校验 · {elapsed} 秒 · 重试 {event['attempt'] - 1} 次")
+        if event["mode"] == "whole_song":
+            job["logs"].append(f"[AI] {label} · 整曲对话第 {event['turn']} 轮 · {elapsed} 秒 · 收到 {event['output_chars']} 字符")
+        else:
+            job["logs"].append(f"[AI] {label} · 已通过校验 · {elapsed} 秒 · 重试 {event['attempt'] - 1} 次")
         return True
     if phase == "waiting" and event["attempt"] > 1:
         progress["retries"] += 1
@@ -56,6 +61,9 @@ def apply_event(job: dict[str, Any], mode: str, event: dict[str, Any]) -> bool:
             return True
         return False
     if mode == "custom":
+        if event.get("type") == "render":
+            job["progress"].update(frames_done=event["done"], frames_total=event["total"])
+            return event["done"] == event["total"]
         if event.get("type") == "model":
             return _model_event(job, event)
         return False
@@ -76,6 +84,12 @@ def apply_event(job: dict[str, Any], mode: str, event: dict[str, Any]) -> bool:
                 "bpm": ac.get("bpm"), "duration_sec": ac.get("duration_sec"),
                 "section_count": len(ac.get("sections", [])),
             }
+        if "context_info" in result:
+            job["context_info"] = result["context_info"]
+        if "rejected_programs" in result:
+            job["repairs"] = len(result["rejected_programs"])
+        if name == "program_show" and result.get("partial_reply"):
+            continue
         if "sections_to_reprogram" in result:
             job["batch_size"] = len(result["sections_to_reprogram"])
         if "critic_report" in result:

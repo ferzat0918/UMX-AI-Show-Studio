@@ -148,3 +148,152 @@ class DialogueTests(unittest.TestCase):
         state.update(compile_show_node(state))
         with self.assertRaisesRegex(RuntimeError, "同一份"):
             compile_show_node(state)
+
+
+PROGRAM = """vec3 renderShow(BlockInfo b, SurfaceCoords sc) {
+    Music m = musicAt(u_time);
+    if (b.id == BLK_Z3) setWhite(0.25);
+    return vec3(u_time / u_duration, m.kick, b.id == BLK_Q1 ? 0.9 : 0.1);
+}"""
+
+
+class WholeGraphTests(unittest.TestCase):
+    def setUp(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from test_model_stream import FakeGateway
+        from umx_show_studio import graph, llm_utils
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway)
+        server.requests, server.replies = [], []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.gateway = server
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = root
+        self.st = song(root)
+        self.cfg = {"configurable": {"thread_id": self.st["job_id"]}}
+        self.enterContext(patch.multiple(
+            llm_utils, LITELLM_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
+            LITELLM_API_KEY="test-local",
+        ))
+        self.enterContext(patch.multiple(
+            graph,
+            acoustic_mir_node=lambda _: {"acoustic": self.st["acoustic"]},
+            identify_and_lyrics_node=lambda _: {k: self.st[k] for k in ("song_identity", "lyrics")},
+            collect_references_node=lambda _: {"references": self.st["references"]},
+        ))
+        self.workflow = graph.build_show_studio_graph(root / "checkpoint.sqlite")
+        self.addCleanup(self.workflow.checkpointer.conn.close)
+
+    def respond(self, text):
+        from test_model_stream import completed
+        terminal = completed()
+        terminal["response"]["usage"] = {"input_tokens": 123456, "output_tokens": 872}
+        self.gateway.replies.append([(0, {"type": "response.output_text.delta", "delta": text}), (0, terminal)])
+
+    def test_single_request_for_19_markers_real_gpu_export_and_bit_exact_backfill(self):
+        import gzip
+        import struct
+        import subprocess
+        from PIL import Image
+        from umx_show_studio.job_progress import apply_event
+        from umx_show_studio.renderer import _get_artnet_lut, render_ceiling_show
+        from umx_show_studio.state import WHOLE_SONG, render_inputs
+
+        self.respond("整曲设计\n```glsl\n" + PROGRAM + "\n```")
+        job = {"logs": []}
+        steps, frames = [], []
+        for mode, event in self.workflow.stream(
+            self.st, self.cfg, stream_mode=["tasks", "updates", "custom"], durability="sync",
+        ):
+            apply_event(job, mode, event)
+            if mode == "tasks" and "input" in event:
+                steps.append(event["name"])
+            if mode == "custom" and event.get("type") == "render":
+                frames.append(event["done"])
+        self.assertEqual(steps, ["acoustic_mir", "identify_and_lyrics", "collect_references",
+                                 "prepare_context", "program_show", "compile_show", "package_show"])
+        self.assertEqual(job["completed_nodes"], steps)
+        self.assertEqual(frames, [60, 120])
+        self.assertEqual(job["context_info"]["input_tokens"], 123456)
+        self.assertNotRegex(json.dumps(job), "base64|renderShow|PRIVATE_LINE|voice0|references.*snippet")
+        self.assertEqual(len(self.gateway.requests), 1)
+        _, request = self.gateway.requests[0]
+        self.assertEqual(len(request["input"]), 2)
+        parts = request["input"][1]["content"]
+        self.assertEqual([part["type"] for part in parts], ["input_audio", "input_text"])
+        self.assertEqual(parts[0]["audio_url"], whole_context.accompaniment(self.st))
+        self.assertIn("ref_18", parts[1]["text"])
+        self.assertNotRegex(parts[1]["text"], "section_contracts|PRIVATE_LINE|vocal_energy|u_stemVocal|priority_rank")
+        folder = self.root / "output"
+        manifest = json.loads((folder / "show_manifest.json").read_text())
+        self.assertEqual(manifest["mode"], WHOLE_SONG)
+        self.assertEqual(manifest["whole_program"]["source"], PROGRAM)
+        self.assertEqual(manifest["whole_program"]["notes"], "整曲设计")
+        self.assertNotIn("section_programs", manifest)
+        self.assertNotIn("critic_report", manifest)
+        self.assertNotIn("master_visual_score", manifest)
+        self.assertEqual(len(manifest["acoustic"]["sections"]), 19)
+        self.assertEqual(manifest["lyrics"], self.st["lyrics"])
+        self.assertNotRegex(json.dumps(manifest), "data:audio|song_input|dialogue|audio_sha256")
+        probe = subprocess.check_output([
+            "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,r_frame_rate,nb_frames",
+            "-of", "json", str(folder / "director_preview_60fps.mp4"),
+        ])
+        video, audio = json.loads(probe)["streams"]
+        self.assertEqual((video["r_frame_rate"], video["nb_frames"], audio["codec_type"]), ("60/1", "120", "audio"))
+        path = folder / "artnet_dmx_60fps.bin.gz"
+        original = gzip.decompress(path.read_bytes())
+        self.assertEqual(struct.unpack_from("<8sIII", original), (b"UMXART01", 60, 40, 120))
+        dmx = np.frombuffer(original, offset=20 + 40 * 2, dtype="u1").reshape(120, 40, 512)
+        lut = _get_artnet_lut()
+        colors = dmx[:, lut["pix_slots"][:, None], lut["pix_offs"][:, None] + np.arange(4)]
+        self.assertEqual(colors.shape, (120, 4459, 4))
+        ids = np.array(Image.open(ROOT / "context/block_id_mask.png"))[lut["pix_ys"], lut["pix_xs"], 0]
+        self.assertEqual(len(np.unique(ids)), 29)
+        # Every frame, including all 18 internal boundaries. Red is an uninterrupted ramp.
+        with np.load(self.st["acoustic"]["features_npz_path"]) as f:
+            expected = [np.arange(120)[:, None] / 120, f["stem_kick"][:, None],
+                        np.where(ids == 1, 0.9, 0.1), np.where(ids == 23, 0.25, 0)]
+            for i, component in enumerate(expected):
+                self.assertLessEqual(float(np.max(np.abs(colors[:, :, i] - component * 255))), 1)
+        render_ceiling_show(
+            Path(self.st["audio_path"]), Path(self.st["acoustic"]["features_npz_path"]),
+            **render_inputs(manifest), bpm=120, output_dir=self.root, export_videos=False, export_artnet_only=True,
+        )
+        self.assertEqual(gzip.decompress(path.read_bytes()), original)
+
+    def test_sqlite_resume_after_gpu_error_keeps_one_conversation(self):
+        from umx_show_studio import graph
+        self.respond("vec3 renderShow(BlockInfo b, SurfaceCoords sc){return unknownName;}")
+        self.respond(PROGRAM)
+        self.workflow.invoke(self.st, self.cfg, interrupt_after=["compile_show"])
+        state = self.workflow.get_state(self.cfg)
+        self.assertEqual(state.next, ("program_show",))
+        self.assertFalse((self.root / "output/show_manifest.json").exists())
+        with patch.object(graph, "package_show_node", lambda s: {"package_manifest": {"ok": True}}):
+            resumed = graph.build_show_studio_graph(self.root / "checkpoint.sqlite")
+            self.addCleanup(resumed.checkpointer.conn.close)
+            out = resumed.invoke(None, self.cfg)
+        self.assertTrue(out["whole_program"]["compiled"])
+        self.assertEqual(out["whole_program"]["repairs"], 1)
+        self.assertEqual(len(self.gateway.requests), 2)
+        first, second = (body["input"] for _, body in self.gateway.requests)
+        self.assertEqual(second[:2], first)
+        self.assertEqual([m["role"] for m in second[2:]], ["assistant", "user"])
+        self.assertIn("unknownName", second[2]["content"])
+        self.assertIn(state.values["compile_feedback"], second[3]["content"])
+
+    def test_failed_render_cannot_publish_partial_artnet_stream(self):
+        from umx_show_studio.renderer import render_ceiling_show
+        def abort(*_):
+            raise RuntimeError("simulate interruption")
+        with self.assertRaisesRegex(RuntimeError, "simulate interruption"):
+            render_ceiling_show(
+                Path(self.st["audio_path"]), Path(self.st["acoustic"]["features_npz_path"]),
+                self.st["acoustic"]["sections"], {}, {}, [], 120, self.root,
+                export_artnet_only=True, on_frame=abort, whole_program={"source": PROGRAM},
+            )
+        self.assertFalse((self.root / "output/artnet_dmx_60fps.bin.gz").exists())

@@ -7,9 +7,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from langgraph.config import get_stream_writer
+
 from ..membrane_routing import MEMBRANE_ROUTE
 from ..renderer import render_ceiling_show
-from ..state import ShowProjectState
+from ..state import WHOLE_SONG, ShowProjectState, render_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -17,10 +19,11 @@ logger = logging.getLogger(__name__)
 def package_show_node(state: ShowProjectState) -> dict[str, Any]:
     """Render full 60fps H.264 outputs (160x264 raw ceiling + frosted stretch-membrane studio preview with audio)."""
     acoustic = state["acoustic"]
-    sections = acoustic["sections"]
-    score = state["master_visual_score"]
-    contracts_by_id = {c["section_id"]: c for c in score["section_contracts"]}
-    programs_by_id = state["section_programs"]
+    whole = state.get("pipeline") == WHOLE_SONG
+    try:
+        write = get_stream_writer()
+    except RuntimeError:  # Standalone offline render.
+        write = lambda _: None
     out_dir = Path(state["output_dir"])
 
     # Prefer clean_audio.wav if generated for guaranteed clean AAC muxing
@@ -30,10 +33,8 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
     metrics, exported = render_ceiling_show(
         audio_path=mux_audio,
         features_npz_path=Path(acoustic["features_npz_path"]),
-        sections=sections,
-        contracts_by_id=contracts_by_id,
-        programs_by_id=programs_by_id,
-        lyrics=state.get("lyrics") or [],
+        **render_inputs(state),
+        on_frame=(lambda done, total: write({"type": "render", "done": done, "total": total})) if whole else None,
         bpm=float(acoustic["bpm"]),
         output_dir=out_dir,
         export_videos=True,
@@ -41,18 +42,13 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
 
     manifest = {
         "job_id": state["job_id"],
-        "mode": "ceiling_membrane_focused",
+        "mode": WHOLE_SONG if whole else "ceiling_membrane_focused",
         "audio_routing": {"membrane": MEMBRANE_ROUTE, "reserved_for_led": ["vocals_lead"]},
         "song_identity": state.get("song_identity"),
-        "cultural_dossier": state.get("cultural_dossier"),
         "acoustic": {
             k: v for k, v in acoustic.items() if k not in ("features_npz_path", "stems_dir")
         },
         "lyrics": state.get("lyrics") or [],
-        "master_visual_score": score,
-        "section_programs": programs_by_id,
-        "section_metrics": metrics,
-        "critic_report": state.get("critic_report"),
         "artifacts": {
             "director_preview_url": f"/jobs/{state['job_id']}/output/director_preview_60fps.mp4",
             "membrane_video_url": f"/jobs/{state['job_id']}/output/membrane_160x264_60fps.mp4",
@@ -63,8 +59,22 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
         "local_paths": exported,
     }
 
+    if whole:
+        manifest.update(
+            whole_program=state["whole_program"], context_info=state["context_info"],
+            metrics=metrics["whole_song"],
+        )
+    else:
+        manifest.update(
+            master_visual_score=state["master_visual_score"], section_programs=state["section_programs"],
+            section_metrics=metrics, cultural_dossier=state.get("cultural_dossier"),
+            critic_report=state.get("critic_report"),
+        )
+
     manifest_path = out_dir / "output" / "show_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp = manifest_path.with_suffix(".tmp")
+    temp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(manifest_path)
 
     return {
         "section_metrics": metrics,

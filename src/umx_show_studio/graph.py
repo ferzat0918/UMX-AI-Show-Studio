@@ -1,4 +1,4 @@
-"""LangGraph StateGraph orchestrating the UMX AI Show Studio multi-agent creative pipeline."""
+"""Whole-song Studio workflow and a compatibility graph for legacy checkpoints."""
 
 from __future__ import annotations
 
@@ -16,10 +16,12 @@ from .nodes.acoustic_analyzer import acoustic_mir_node
 from .nodes.compiler_and_critic import aesthetic_critic_node, compile_and_simulate_node
 from .nodes.identity_and_lyrics import identify_and_lyrics_node
 from .nodes.master_director import master_director_node
-from .nodes.music_researcher import web_music_researcher_node
+from .nodes.music_researcher import collect_references_node, web_music_researcher_node
 from .nodes.packager import package_show_node
 from .nodes.section_programmer import program_section_node
+from .nodes.whole_programmer import compile_show_node, program_show_node
 from .state import ShowProjectState
+from .whole_context import prepare_context_node
 
 
 def _dispatch_sections(state: ShowProjectState) -> list[Send]:
@@ -89,13 +91,7 @@ def _route_after_critic(state: ShowProjectState) -> list[Send] | str:
     return "package_show"
 
 
-def build_show_studio_graph(db_path: Path | None = None):
-    """Compile the persistent LangGraph StateGraph with SQLite Checkpointer."""
-    ckpt_path = db_path or CHECKPOINT_DB
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(ckpt_path), check_same_thread=False)
-    checkpointer = SqliteSaver(conn)
-
+def _legacy_graph() -> StateGraph:
     builder = StateGraph(ShowProjectState)
     builder.add_node("acoustic_mir", acoustic_mir_node)
     builder.add_node("identify_and_lyrics", identify_and_lyrics_node)
@@ -116,4 +112,39 @@ def build_show_studio_graph(db_path: Path | None = None):
     builder.add_conditional_edges("aesthetic_critic", _route_after_critic, ["program_section", "package_show"])
     builder.add_edge("package_show", END)
 
-    return builder.compile(checkpointer=checkpointer)
+    return builder
+
+
+def _whole_song_graph() -> StateGraph:
+    builder = StateGraph(ShowProjectState)
+    builder.add_node("acoustic_mir", acoustic_mir_node)
+    builder.add_node("identify_and_lyrics", identify_and_lyrics_node)
+    builder.add_node("collect_references", collect_references_node)
+    builder.add_node("prepare_context", prepare_context_node)
+    builder.add_node("program_show", program_show_node)
+    builder.add_node("compile_show", compile_show_node)
+    builder.add_node("package_show", package_show_node)
+    builder.add_edge(START, "acoustic_mir")
+    builder.add_edge("acoustic_mir", "identify_and_lyrics")
+    builder.add_edge("identify_and_lyrics", "collect_references")
+    builder.add_edge("collect_references", "prepare_context")
+    builder.add_edge("prepare_context", "program_show")
+    builder.add_conditional_edges(
+        "program_show", lambda state: "program_show" if state.get("partial_reply") else "compile_show",
+        ["program_show", "compile_show"],
+    )
+    builder.add_conditional_edges(
+        "compile_show", lambda state: "program_show" if state.get("compile_feedback") else "package_show",
+        ["program_show", "package_show"],
+    )
+    builder.add_edge("package_show", END)
+    return builder
+
+
+def build_show_studio_graph(db_path: Path | None = None, *, legacy: bool = False):
+    """New jobs have one creator. Existing jobs may only resume with their original workflow."""
+    ckpt_path = db_path or CHECKPOINT_DB
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    builder = _legacy_graph() if legacy else _whole_song_graph()
+    conn = sqlite3.connect(str(ckpt_path), check_same_thread=False)
+    return builder.compile(checkpointer=SqliteSaver(conn))

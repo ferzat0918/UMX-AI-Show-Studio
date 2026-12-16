@@ -94,9 +94,15 @@ class JobResumeTests(unittest.TestCase):
                               STUDIO_LAN_URL="http://studio.invalid", LIVE_AGENT_URL="http://player.invalid")
         spec = importlib.util.spec_from_file_location("umx_show_studio.resume_test", ROOT / "src/umx_show_studio/api.py")
         self.api = importlib.util.module_from_spec(spec)
+        self.selected_graphs = []
+
+        def build_show_studio_graph(*, legacy=False):
+            self.selected_graphs.append(legacy)
+            return self.graph
+
         with patch.dict(sys.modules, {
             "umx_show_studio.config": cfg,
-            "umx_show_studio.graph": SimpleNamespace(build_show_studio_graph=lambda: self.graph),
+            "umx_show_studio.graph": SimpleNamespace(build_show_studio_graph=build_show_studio_graph),
             "umx_show_studio.renderer": SimpleNamespace(render_ceiling_show=None),
         }):
             spec.loader.exec_module(self.api)
@@ -126,6 +132,7 @@ class JobResumeTests(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(final["status"], "completed", final.get("error"))
+        self.assertEqual(self.selected_graphs, [False, True])
         self.assertEqual(final["artifacts"], {"video": "mock"})
         self.assertEqual(self.invocations, ["research", "director"])
         self.assertEqual(final["completed_nodes"], [

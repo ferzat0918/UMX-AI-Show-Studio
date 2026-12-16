@@ -237,3 +237,18 @@ class ShowProjectState(TypedDict, total=False):
     sections_to_reprogram: list[str]
     package_manifest: dict[str, Any]
     logs: Annotated[list[str], operator.add]
+
+
+def render_inputs(project: dict[str, Any]) -> dict[str, Any]:
+    """Identical source selection for initial export and on-demand reconstruction."""
+    if project.get("pipeline", project.get("mode")) == WHOLE_SONG:
+        program = project.get("whole_program") or {}
+        if not program.get("compiled") or not program.get("source"):
+            raise ValueError("整曲源码尚未通过编译校验。")
+        return {"whole_program": program, "sections": [], "contracts_by_id": {}, "programs_by_id": {}, "lyrics": []}
+    return {
+        "sections": project["acoustic"]["sections"],
+        "contracts_by_id": {c["section_id"]: c for c in project["master_visual_score"]["section_contracts"]},
+        "programs_by_id": project["section_programs"],
+        "lyrics": project.get("lyrics") or [],
+    }

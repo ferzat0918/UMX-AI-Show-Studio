@@ -268,7 +268,7 @@ class GatewayTests(unittest.TestCase):
                          return_value=[{"data_url": "INST"}, {"data_url": "SLICE"}]),
             patch.object(compiler_and_critic, "get_membrane_audio_attachments", return_value=[{"data_url": "INST"}]),
         ):
-            workflow = graph.build_show_studio_graph(Path(tmp) / "test.sqlite")
+            workflow = graph.build_show_studio_graph(Path(tmp) / "test.sqlite", legacy=True)
             try:
                 for mode, event in workflow.stream(
                     {"job_id": "test", "output_dir": tmp}, config={"configurable": {"thread_id": "test"}},

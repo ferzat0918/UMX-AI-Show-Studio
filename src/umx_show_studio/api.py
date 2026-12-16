@@ -17,6 +17,7 @@ import urllib.request
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from .config import CONTEXT_DIR, JOBS_DIR, LIVE_AGENT_URL, STUDIO_LAN_URL, WEB_D
 from .graph import build_show_studio_graph
 from .job_progress import apply_event, begin_step
 from .renderer import render_ceiling_show
+from .state import WHOLE_SONG, render_inputs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("umx_show_studio.api")
@@ -60,6 +62,12 @@ async def _no_cache_studio_assets(request: Request, call_next):
 
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 _GRAPH = build_show_studio_graph()
+
+
+@cache
+def _legacy_graph():
+    return build_show_studio_graph(legacy=True)
+
 
 # In-memory live job registry (backed by disk job_status.json + show_manifest.json)
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -113,17 +121,23 @@ def _resume_marked_jobs() -> None:
 def _run_job_thread(job_id: str, audio_path: Path | None, job_dir: Path) -> None:
     config = {"configurable": {"thread_id": job_id}}
     try:
+        graph = _GRAPH
         if audio_path is None:
-            snapshot = _GRAPH.get_state(config)
+            pipeline = _JOBS[job_id].get("pipeline")
+            if pipeline is None:
+                graph = _legacy_graph()
+            elif pipeline != WHOLE_SONG:
+                raise ValueError("无法识别此工程的编程版本，已停止恢复")
+            snapshot = graph.get_state(config)
             state = snapshot.values
-            if (not snapshot.next or state.get("job_id") != job_id or
+            if (not snapshot.next or state.get("pipeline") != pipeline or state.get("job_id") != job_id or
                     state.get("output_dir") != str(job_dir) or not Path(state["audio_path"]).is_file()):
                 raise ValueError("检查点与当前工程不匹配，已停止恢复")
             initial = None  # LangGraph resumes pending work and reuses successful sibling writes.
             first_node = snapshot.next[0]
         else:
             initial = {
-                "job_id": job_id, "audio_path": str(audio_path), "output_dir": str(job_dir),
+                "job_id": job_id, "pipeline": WHOLE_SONG, "audio_path": str(audio_path), "output_dir": str(job_dir),
                 "logs": [f"[Studio] Started LangGraph show programming job {job_id}"],
             }
             first_node = "acoustic_mir"
@@ -133,13 +147,14 @@ def _run_job_thread(job_id: str, audio_path: Path | None, job_dir: Path) -> None
             rec.update(status="running", updated_at=_now_iso())
             rec.pop("progress", None)
             if initial is None:
-                rec["batch_size"] = len(state.get("sections_to_reprogram") or [])
+                if graph is not _GRAPH:
+                    rec["batch_size"] = len(state.get("sections_to_reprogram") or [])
                 rec["logs"].append(f"[Studio] 从检查点继续 · {first_node}")
             begin_step(rec, first_node)
             _save_job_status(job_id, rec)
 
         last_save = time.monotonic()
-        for mode, event in _GRAPH.stream(
+        for mode, event in graph.stream(
             initial, config=config, stream_mode=["tasks", "updates", "custom"], durability="sync",
         ):
             with _JOBS_LOCK:
@@ -218,6 +233,7 @@ async def create_job(file: UploadFile = File(...)) -> dict[str, Any]:
     record = {
         "job_id": job_id,
         "filename": orig_name,
+        "pipeline": WHOLE_SONG,
         "status": "queued",
         "current_node": "queued",
         "completed_nodes": [],
@@ -314,16 +330,10 @@ def _ensure_job_artnet_and_audio(job_id: str) -> tuple[str, str]:
                 feats_npz = job_dir / "features_60fps.npz"
                 if not feats_npz.exists():
                     raise HTTPException(status_code=404, detail="features_60fps.npz missing; cannot build Art-Net stream")
-                sections = manifest["acoustic"]["sections"]
-                contracts_by_id = {c["section_id"]: c for c in manifest["master_visual_score"]["section_contracts"]}
-                programs_by_id = manifest["section_programs"]
                 render_ceiling_show(
                     audio_path=clean_wav,
                     features_npz_path=feats_npz,
-                    sections=sections,
-                    contracts_by_id=contracts_by_id,
-                    programs_by_id=programs_by_id,
-                    lyrics=manifest.get("lyrics") or [],
+                    **render_inputs(manifest),
                     bpm=float(manifest["acoustic"]["bpm"]),
                     output_dir=job_dir,
                     export_videos=False,

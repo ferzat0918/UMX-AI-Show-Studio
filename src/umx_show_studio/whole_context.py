@@ -12,7 +12,7 @@ import numpy as np
 from .config import CONTEXT_DIR, ENABLE_NATIVE_AUDIO_CONTEXT, RENDER_FPS
 from .context_bundle import get_membrane_audio_attachments
 from .membrane_routing import MEMBRANE_ROUTE, has_vocal_cue, membrane_acoustics, membrane_metadata
-from .state import ShowProjectState
+from .state import WHOLE_SONG, ShowProjectState
 from .whole_shader import WHOLE_PREAMBLE, instrumental_curves
 
 SYSTEM = """你独立负责 UMX 展厅这首歌的整场灯膜演出。从头到尾听完伴奏，结合整首的器乐变化和空间，直接写出你认为最好的灯光程序。
@@ -135,6 +135,7 @@ def prepare_context_node(state: ShowProjectState) -> dict[str, Any]:
     }
     return {
         # SQLite keeps the exact first turn across repairs and maintenance. Audio stays in its file cache.
+        "pipeline": WHOLE_SONG,
         "song_input": {"system": SYSTEM, "text": text, "audio_sha256": hashlib.sha256(audio.encode()).hexdigest()},
         "context_info": summary,
         "logs": [f"[整曲] {summary['markers']} 个声学标记仅供参考，{summary['tracks']} 路器乐数据，"
