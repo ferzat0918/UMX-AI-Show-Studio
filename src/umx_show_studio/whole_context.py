@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .config import CONTEXT_DIR, ENABLE_NATIVE_AUDIO_CONTEXT, RENDER_FPS
+from .config import CONTEXT_DIR, ENABLE_NATIVE_AUDIO_CONTEXT, MODEL_PROGRAMMER, REASONING_EFFORT, RENDER_FPS
 from .context_bundle import get_membrane_audio_attachments
 from .membrane_routing import MEMBRANE_ROUTE, has_vocal_cue, membrane_acoustics, membrane_metadata
 from .state import WHOLE_SONG, ShowProjectState
@@ -145,7 +145,10 @@ def prepare_context_node(state: ShowProjectState) -> dict[str, Any]:
     return {
         # SQLite keeps the exact first turn across repairs and maintenance. Audio stays in its file cache.
         "pipeline": WHOLE_SONG,
-        "song_input": {"system": SYSTEM, "text": text, "audio_sha256": hashlib.sha256(audio.encode()).hexdigest()},
+        "song_input": {
+            "system": SYSTEM, "text": text, "audio_sha256": hashlib.sha256(audio.encode()).hexdigest(),
+            "model": MODEL_PROGRAMMER, "effort": REASONING_EFFORT,
+        },
         "context_info": summary,
         "logs": [f"[整曲] {summary['markers']} 个声学标记仅供参考，{summary['tracks']} 路器乐数据，"
                  f"{summary['frames']} 帧，{summary['blocks']} 块灯膜，"

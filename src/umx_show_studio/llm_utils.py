@@ -241,7 +241,7 @@ async def _program_turn(
 
 def invoke_program(
     model: str, system: str, text: str, audio_url: str, history: list[dict[str, str]],
-    *, idle_timeout: float = 3600,
+    *, idle_timeout: float = 3600, effort: str = REASONING_EFFORT,
 ) -> tuple[str, bool, dict[str, int]]:
     """Replay a single local conversation through the stateless gateway, never a reduced fallback."""
     content = []
@@ -250,13 +250,13 @@ def invoke_program(
     content.append({"type": "input_text", "text": text})
     params = {
         "model": model, "stream": True, "store": False,
-        "reasoning": {"effort": REASONING_EFFORT},
+        "reasoning": {"effort": effort},
         "input": [{"role": "system", "content": system}, {"role": "user", "content": content}, *history],
     }
     with _LLM_SEMAPHORE:
         progress = _Progress("", idle_timeout, None)
         progress.data["turn"] = 1 + sum(m["role"] == "assistant" for m in history)
-        progress.start(model, "whole_song", REASONING_EFFORT, "")
+        progress.start(model, "whole_song", effort, "")
         try:
             text, more, usage = asyncio.run(_program_turn(params, progress, idle_timeout))
         except (APIError, httpx.HTTPError, TimeoutError, StreamInterrupted, InvalidOutput) as exc:

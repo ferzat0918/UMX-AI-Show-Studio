@@ -270,6 +270,75 @@ class WholeGraphTests(unittest.TestCase):
         )
         self.assertEqual(gzip.decompress(path.read_bytes()), original)
 
+    def test_upload_api_streams_only_counters_and_backfills_the_same_program(self):
+        import gzip
+        import importlib.util
+        from fastapi.testclient import TestClient
+        from umx_show_studio import graph, config
+        from umx_show_studio.state import WHOLE_SONG
+
+        def local_analysis(state):
+            return {"acoustic": song(Path(state["output_dir"]), n=65)["acoustic"]}
+
+        spec = importlib.util.spec_from_file_location("umx_show_studio.api_test", ROOT / "src/umx_show_studio/api.py")
+        api = importlib.util.module_from_spec(spec)
+        with (patch.object(config, "JOBS_DIR", self.root / "jobs"),
+              patch.object(graph, "CHECKPOINT_DB", self.root / "api.sqlite"),
+              patch.object(graph, "acoustic_mir_node", local_analysis)):
+            spec.loader.exec_module(api)
+        self.addCleanup(api._GRAPH.checkpointer.conn.close)
+        self.respond(PROGRAM)
+        with patch.object(api, "_call_live_agent", side_effect=AssertionError("No live traffic")) as agent, \
+                TestClient(api.app) as client:
+            result = client.post("/api/jobs", files={
+                "file": ("Synthetic.wav", Path(self.st["audio_path"]).read_bytes(), "audio/wav"),
+            })
+            self.assertEqual(result.status_code, 200)
+            job = result.json()
+            self.assertEqual(job["pipeline"], WHOLE_SONG)
+            job_id = job["job_id"]
+            stream = client.get(f"/api/jobs/{job_id}/events").text
+            self.assertNotRegex(stream, "song_input|dialogue|renderShow|base64|PRIVATE_LINE|synthetic_context")
+            self.assertIn('"status": "completed"', stream)
+            result = client.get(f"/api/jobs/{job_id}").json()
+            self.assertEqual(result["manifest"]["whole_program"]["source"], PROGRAM)
+            self.assertEqual(len(self.gateway.requests), 1)
+            target = api.JOBS_DIR / job_id / "output/artnet_dmx_60fps.bin.gz"
+            raw = gzip.decompress(target.read_bytes())
+            target.rename(target.with_suffix(".saved"))
+            api._ensure_job_artnet_and_audio(job_id)
+            self.assertEqual(raw, gzip.decompress(target.read_bytes()))
+            agent.assert_not_called()
+
+    def test_length_stop_resumes_in_same_graph_before_any_compile(self):
+        from umx_show_studio.job_progress import apply_event
+        cut = len(PROGRAM) // 2
+        partial = {"type": "response.incomplete", "response": {"status": "incomplete",
+                   "incomplete_details": {"reason": "max_output_tokens"}}}
+        self.gateway.replies.append([(0, {"type": "response.output_text.delta", "delta": PROGRAM[:cut]}), (0, partial)])
+        self.respond(PROGRAM[cut:])
+        job = {"logs": []}
+        starts = []
+        for mode, event in self.workflow.stream(
+            self.st, self.cfg, stream_mode=["tasks", "updates", "custom"], interrupt_after=["compile_show"],
+        ):
+            apply_event(job, mode, event)
+            if mode == "tasks" and "input" in event:
+                starts.append(event["name"])
+            if mode == "updates" and event.get("program_show", {}).get("partial_reply"):
+                self.assertNotIn("program_show", job["completed_nodes"])
+        self.assertEqual(starts[-3:], ["program_show", "program_show", "compile_show"])
+        self.assertEqual(len(self.gateway.requests), 2)
+        first, second = (body["input"] for _, body in self.gateway.requests)
+        self.assertEqual(first, second[:2])
+        self.assertEqual(second[2]["content"], PROGRAM[:cut])
+        snapshot = self.workflow.get_state(self.cfg)
+        self.assertEqual(snapshot.next, ("package_show",))
+        self.assertEqual(snapshot.values["whole_program"]["source"], PROGRAM)
+        self.assertEqual(snapshot.values["context_info"]["turns"], 2)
+        self.assertEqual(snapshot.values["whole_program"]["repairs"], 0)
+        self.assertNotRegex(json.dumps(job), "renderShow|base64|song_input|dialogue")
+
     def test_sqlite_resume_after_gpu_error_keeps_one_conversation(self):
         from umx_show_studio import graph
         self.respond("vec3 renderShow(BlockInfo b, SurfaceCoords sc){return unknownName;}")

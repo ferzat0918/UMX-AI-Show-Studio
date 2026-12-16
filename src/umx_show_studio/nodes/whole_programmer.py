@@ -6,7 +6,6 @@ import hashlib
 import re
 from typing import Any
 
-from ..config import MODEL_PROGRAMMER
 from ..llm_utils import invoke_program
 from ..renderer import validate_membrane_shader
 from ..state import ShowProjectState
@@ -29,13 +28,16 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
     if hashlib.sha256(audio.encode()).hexdigest() != initial["audio_sha256"]:
         raise RuntimeError("整曲伴奏在本次会话中发生变化，已停止以避免混用版本。")
     dialogue = state.get("dialogue", [])
-    text, more, usage = invoke_program(MODEL_PROGRAMMER, initial["system"], initial["text"], audio, dialogue)
+    text, more, usage = invoke_program(
+        initial["model"], initial["system"], initial["text"], audio, dialogue, effort=initial["effort"],
+    )
     partial = state.get("partial_reply", "")
-    if partial and partial.endswith(text):
+    if more and partial and dialogue[-2]["content"] == text:
         raise RuntimeError("模型续写重复了上一段输出，已停止，未发布不完整程序。")
     dialogue = [*dialogue, {"role": "assistant", "content": text}]
     turn = sum(m["role"] == "assistant" for m in dialogue)
-    info = dict(state["context_info"], turns=turn, **usage)
+    info = {k: v for k, v in state["context_info"].items() if k not in ("input_tokens", "output_tokens")}
+    info.update(turns=turn, **usage)
     if more:
         dialogue.append({
             "role": "user",
@@ -48,7 +50,7 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
     source, notes = source_and_notes(partial + text)
     return {
         "whole_program": {
-            "source": source, "notes": notes, "model": MODEL_PROGRAMMER,
+            "source": source, "notes": notes, "model": initial["model"], "effort": initial["effort"],
             "repairs": len(state.get("rejected_programs", [])), "compiled": False,
         },
         "context_info": info, "dialogue": dialogue, "partial_reply": "", "compile_feedback": "",
