@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import math
+import re
 import shutil
 import threading
 import urllib.error
@@ -236,6 +239,9 @@ async def stream_job_events(job_id: str):
 
 # --- Live Showroom Master PC Agent Proxy (Scheme A: 192.168.1.35:8096) ---
 _BACKFILL_LOCK = threading.Lock()
+_LIVE_LOCK = threading.Lock()
+_play_revision = 0
+_preparing_live: str | None = None
 
 
 def _call_live_agent(method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 25.0) -> dict[str, Any]:
@@ -248,7 +254,12 @@ def _call_live_agent(method: str, path: str, payload: dict[str, Any] | None = No
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", "ignore")
-        raise HTTPException(status_code=502, detail=f"Live agent HTTP {e.code}: {err_body[:200]}")
+        try:
+            error = json.loads(err_body).get("error")
+        except (ValueError, AttributeError):
+            error = None
+        detail = str(error)[:200] if error else f"Live agent HTTP {e.code}"
+        raise HTTPException(status_code=502, detail=detail) from e
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Master PC Live Agent ({LIVE_AGENT_URL}) unreachable: {e}")
 
@@ -295,7 +306,12 @@ def _ensure_job_artnet_and_audio(job_id: str) -> tuple[str, str]:
 
 @app.get("/api/live/status")
 def live_status() -> dict[str, Any]:
-    return _call_live_agent("GET", "/status", timeout=4.0)
+    status = _call_live_agent("GET", "/status", timeout=4.0)
+    with _LIVE_LOCK:
+        if _preparing_live and not status.get("playing"):
+            status["preparing"] = True
+            status["engine"] = _preparing_live
+    return status
 
 
 @app.post("/api/live/volume")
@@ -315,16 +331,61 @@ def live_gamma(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @app.post("/api/live/play")
 def live_play(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    global _preparing_live
     job_id = str(body.get("job_id") or "").strip()
-    if not job_id:
-        raise HTTPException(status_code=400, detail="job_id is required")
+    if not re.fullmatch(r"show_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}", job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    engine = body.get("engine", "xschedule")
+    if engine not in ("xschedule", "legacy"):
+        raise HTTPException(status_code=400, detail="Unknown playback engine")
+    with _LIVE_LOCK:
+        if _preparing_live:
+            raise HTTPException(status_code=409, detail="Another show is preparing")
+        revision = _play_revision
+        _preparing_live = engine
+    try:
+        status = _call_live_agent("GET", "/status", timeout=4.0)
+        if status.get("playing") or status.get("preparing") or status.get("madrix_paused"):
+            raise HTTPException(status_code=409, detail="Stop the current show before playing another")
+        if engine == "xschedule" and not status.get("xschedule_available"):
+            raise HTTPException(status_code=503, detail="xSchedule 尚未就绪。可手动选择原播放器。")
+        generation = status.get("play_generation")
+        if type(generation) is not int:
+            raise HTTPException(status_code=503, detail="请更新中控机播放器后再启动。")
+        if body.get("play_generation", generation) != generation:
+            raise HTTPException(status_code=409, detail="播放状态已改变，本次启动已取消。")
+        return _prepare_live_show(job_id, engine, body, revision, generation)
+    finally:
+        with _LIVE_LOCK:
+            _preparing_live = None
+
+
+def _live_seconds(value: Any) -> float:
+    try:
+        seconds = float(value)
+    except (ValueError, TypeError, OverflowError):
+        raise HTTPException(status_code=400, detail="Invalid show position") from None
+    if not math.isfinite(seconds) or not 0 <= seconds <= 3600:
+        raise HTTPException(status_code=400, detail="Invalid show position")
+    return seconds
+
+
+def _prepare_live_show(job_id: str, engine: str, body: dict[str, Any], revision: int, generation: int) -> dict[str, Any]:
+    start = _live_seconds(body.get("start_sec", 0.0))
     artnet_url, audio_url = _ensure_job_artnet_and_audio(job_id)
+    job_dir = JOBS_DIR / job_id
     req_payload: dict[str, Any] = {
         "job_id": job_id,
+        "engine": engine,
+        "play_generation": generation,
         "artnet_url": artnet_url,
         "audio_url": audio_url,
-        "start_sec": float(body.get("start_sec", 0.0)),
+        "start_sec": start,
     }
+    for name, path in (("artnet", job_dir / "output" / "artnet_dmx_60fps.bin.gz"),
+                       ("audio", job_dir / "clean_audio.wav")):
+        with path.open("rb") as asset:
+            req_payload[f"{name}_sha256"] = hashlib.file_digest(asset, "sha256").hexdigest()
     if body.get("volume_pct") is not None:
         req_payload["volume_pct"] = float(body["volume_pct"])
     if body.get("muted") is not None:
@@ -333,7 +394,10 @@ def live_play(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         req_payload["brightness_pct"] = float(body["brightness_pct"])
     if body.get("gamma") is not None:
         req_payload["gamma"] = float(body["gamma"])
-    return _call_live_agent("POST", "/play", req_payload, timeout=45.0)
+    with _LIVE_LOCK:
+        if revision != _play_revision:
+            raise HTTPException(status_code=409, detail="Playback cancelled during preparation")
+    return _call_live_agent("POST", "/play", req_payload, timeout=95.0)
 
 
 @app.post("/api/live/pause")
@@ -343,12 +407,15 @@ def live_pause() -> dict[str, Any]:
 
 @app.post("/api/live/seek")
 def live_seek(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return _call_live_agent("POST", "/seek", {"position_sec": float(body.get("position_sec", 0.0))}, timeout=6.0)
+    return _call_live_agent("POST", "/seek", {"position_sec": _live_seconds(body.get("position_sec", 0.0))}, timeout=9.0)
 
 
 @app.post("/api/live/stop")
 def live_stop() -> dict[str, Any]:
-    return _call_live_agent("POST", "/stop", {}, timeout=8.0)
+    global _play_revision
+    with _LIVE_LOCK:
+        _play_revision += 1
+    return _call_live_agent("POST", "/stop", {}, timeout=12.0)
 
 
 # Mount job outputs and static web studio

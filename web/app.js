@@ -48,9 +48,12 @@ async function refreshJobs() {
 
 async function selectJob(jobId) {
   activeJobId = jobId;
+  currentManifest = null;
+  renderLiveControls();
   if (eventSource) { eventSource.close(); eventSource = null; }
   const res = await fetch(`/api/jobs/${jobId}`);
   const job = await res.json();
+  if (jobId !== activeJobId) return;
   renderJobStatus(job);
   if (job.manifest) {
     renderManifest(job.manifest);
@@ -65,7 +68,7 @@ async function selectJob(jobId) {
       if (upd.status === "completed") {
         eventSource.close();
         const full = await (await fetch(`/api/jobs/${jobId}`)).json();
-        if (full.manifest) renderManifest(full.manifest);
+        if (jobId === activeJobId && full.manifest) renderManifest(full.manifest);
         refreshJobs();
       } else if (upd.status === "failed") {
         eventSource.close();
@@ -95,6 +98,7 @@ function renderJobStatus(job) {
 
 function renderManifest(m) {
   currentManifest = m;
+  renderLiveControls();
   document.getElementById("studioBody").classList.remove("hidden");
 
   const critic = m.critic_report || {};
@@ -218,172 +222,186 @@ document.getElementById("audioInput").addEventListener("change", async (e) => {
 document.getElementById("btnTopology").onclick = () => document.getElementById("topoModal").classList.remove("hidden");
 document.getElementById("closeTopo").onclick = () => document.getElementById("topoModal").classList.add("hidden");
 
-// --- Live Showroom Stage Console Controls (Scheme A: Master PC 192.168.1.35:8096) ---
-let liveVolDragging = false;
-let liveBriDragging = false;
-let liveGammaDragging = false;
+// The Windows player is authoritative. A transport request never rewrites volume,
+// brightness or gamma. Only a deliberate change to a slider sends those values.
+const liveElement = id => document.getElementById(id);
+const engineSelect = liveElement("liveEngine");
+const livePlay = liveElement("btnLivePlay");
+const livePause = liveElement("btnLivePause");
+const liveSeek = liveElement("btnLiveSyncSeek");
+const liveStop = liveElement("btnLiveStop");
+const liveSettings = [
+  { id: "Vol", route: "volume", field: "volume_pct" },
+  { id: "Bri", route: "brightness", field: "brightness_pct" },
+  { id: "Gamma", route: "gamma", field: "gamma" },
+];
+const editingSettings = new Set();
+let liveStatus = null;
+let liveError = "";
+let pendingCommand = "";
+let liveRevision = 0;
+let pollingLive = false;
 
 function fmtMMSS(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function applyLiveStatusUI(st) {
-  const badge = document.getElementById("liveStatusBadge");
-  const readout = document.getElementById("liveTimeReadout");
-  const volSlider = document.getElementById("liveVolSlider");
-  const volVal = document.getElementById("liveVolVal");
-  const briSlider = document.getElementById("liveBriSlider");
-  const briVal = document.getElementById("liveBriVal");
-  const gammaSlider = document.getElementById("liveGammaSlider");
-  const gammaVal = document.getElementById("liveGammaVal");
-  if (!badge) return;
+function settingLabel(id, value, muted) {
+  if (id === "Gamma") return Number(value).toFixed(1);
+  return muted ? "静音" : `${Math.round(value)}%`;
+}
 
-  if (!st || !st.ok) {
-    badge.textContent = "MASTER PC OFFLINE";
-    badge.className = "badge danger";
-    return;
+function renderLiveControls() {
+  const st = liveStatus;
+  const online = !!st?.ok;
+  const preparing = !st?.playing && (st?.preparing || pendingCommand === "play");
+  const active = !!(st?.playing || preparing || st?.madrix_paused);
+  const busy = active || !!pendingCommand;
+  const badge = liveElement("liveStatusBadge");
+  const message = liveElement("liveMessage");
+  const stopping = pendingCommand === "stop";
+  if (active && (st?.playing || st?.preparing) && st.engine) engineSelect.value = st.engine;
+  const isXS = engineSelect.value === "xschedule";
+  const unavailable = online && isXS && !st.xschedule_available && !active;
+  engineSelect.disabled = !online || busy;
+  livePlay.disabled = !online || busy || !activeJobId || !currentManifest || unavailable;
+  livePause.disabled = !st?.playing || !!pendingCommand;
+  liveSeek.disabled = livePause.disabled || st.job_id !== activeJobId || !currentManifest;
+  liveStop.disabled = stopping || (online && !active && !pendingCommand);
+  livePlay.textContent = preparing ? "正在准备…" : "▶ 现场播放本秀";
+  liveStop.textContent = stopping ? "正在停止…" : preparing ? "取消启动" : "停止并交还 MADRIX";
+  livePause.textContent = st?.paused ? "继续" : "暂停";
+  const player = isXS ? "xSchedule" : "原直推";
+  let status = "就绪", style = "", hint = "";
+  if (stopping) {
+    status = "正在停止";
+  } else if (!online) {
+    status = "MASTER PC OFFLINE";
+    style = "danger";
+    hint = "未取得中控机状态，现场播放情况未知。";
+  } else if (preparing) {
+    status = `${player} · 准备中`;
+    style = "purple";
+    hint = "正在校验节目并启动播放器，首次转换可能需要几秒。";
+  } else if (st.playing) {
+    status = `${player} · ${st.paused ? "已暂停" : "现场播放中"}`;
+    style = st.paused ? "purple" : "green";
+    if (st.job_id !== activeJobId) hint = `现场正在播放其他工程 · ${st.job_id}`;
+  } else if (st.madrix_paused) {
+    status = "正在交还 MADRIX";
+  } else if (!currentManifest) {
+    hint = "请选择已完成的工程。";
   }
-  if (st.playing) {
-    badge.textContent = st.paused
-      ? `PAUSED (${st.job_id})`
-      : `LIVE ON CEILING · ${st.artnet_fps || 33.3} FPS`;
-    badge.className = st.paused ? "badge purple" : "badge green";
-  } else {
-    badge.textContent = st.madrix_paused ? "HANDOFF..." : "READY · MADRIX NORMAL";
-    badge.className = "badge";
+  const failure = liveError || (unavailable ? "xSchedule 未就绪，可手动选择原直推。" :
+    (!preparing && !stopping && st?.last_error ? `播放器提示 · ${st.last_error}` : ""));
+  badge.textContent = status;
+  badge.className = `badge ${style}`;
+  message.textContent = failure || hint;
+  message.className = failure ? "danger" : "";
+  const fps = st?.playing && !st.paused && st.artnet_fps > 0 ? `${st.artnet_fps} fps` : "—";
+  liveElement("liveTimeReadout").textContent =
+    `${fmtMMSS(st?.playing ? st.position_sec : 0)} / ${fmtMMSS(st?.playing ? st.duration_sec : 0)} · 实发 ${fps}`;
+  for (const { id, field } of liveSettings) {
+    const slider = liveElement(`live${id}Slider`);
+    slider.disabled = !online;
+    if (!editingSettings.has(id) && st?.[field] != null) {
+      slider.value = st[field];
+      liveElement(`live${id}Val`).textContent = settingLabel(id, st[field], id === "Vol" && st.muted);
+    }
   }
-  readout.textContent = `${fmtMMSS(st.position_sec)} / ${fmtMMSS(st.duration_sec)} · ${st.artnet_fps || 0} fps · ${st.universes || 40}U`;
-
-  if (!liveVolDragging && st.volume_pct != null) {
-    const v = Math.round(st.volume_pct);
-    volSlider.value = v;
-    volVal.textContent = st.muted ? "MUTED" : `${v}%`;
-  }
-  if (!liveBriDragging && st.brightness_pct != null) {
-    const b = Math.round(st.brightness_pct);
-    briSlider.value = b;
-    briVal.textContent = `${b}%`;
-  }
-  if (!liveGammaDragging && gammaSlider && st.gamma != null) {
-    const g = Number(st.gamma).toFixed(1);
-    gammaSlider.value = g;
-    gammaVal.textContent = g;
-  }
+  document.querySelectorAll(".btn-mini[data-vol]").forEach(btn => { btn.disabled = !online; });
 }
 
 async function pollLiveStatus() {
+  if (pollingLive) return;
+  pollingLive = true;
+  const revision = liveRevision;
   try {
-    const r = await fetch("/api/live/status");
-    if (!r.ok) { applyLiveStatusUI(null); return; }
-    applyLiveStatusUI(await r.json());
+    const response = await fetch("/api/live/status", { cache: "no-store", signal: AbortSignal.timeout?.(6500) });
+    const st = response.ok ? await response.json() : null;
+    if (revision === liveRevision) liveStatus = st;
   } catch {
-    applyLiveStatusUI(null);
+    if (revision === liveRevision) liveStatus = null;
+  } finally {
+    pollingLive = false;
+    renderLiveControls();
   }
 }
 
-async function setLiveVolume(pct, muted = false) {
-  const r = await fetch("/api/live/volume", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ volume_pct: pct, muted }),
+async function postLive(route, body) {
+  const response = await fetch(`/api/live/${route}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  if (r.ok) applyLiveStatusUI(await r.json());
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error(data.detail || data.error || `HTTP ${response.status}`);
+  return data;
 }
 
-document.getElementById("btnLivePlay").onclick = async () => {
-  if (!activeJobId) return;
-  const badge = document.getElementById("liveStatusBadge");
-  badge.textContent = "LOADING ART-NET STREAM...";
-  badge.className = "badge purple";
-  const vol = Number(document.getElementById("liveVolSlider").value || 10);
-  const bri = Number(document.getElementById("liveBriSlider").value || 60);
-  const gamma = Number(document.getElementById("liveGammaSlider")?.value || 2.2);
-  const r = await fetch("/api/live/play", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ job_id: activeJobId, start_sec: 0.0, volume_pct: vol, muted: vol === 0, brightness_pct: bri, gamma }),
+async function transport(route, body = {}) {
+  if (pendingCommand && route !== "stop") return;
+  const revision = ++liveRevision;
+  pendingCommand = route;
+  liveError = "";
+  renderLiveControls();
+  try {
+    const result = await postLive(route, body);
+    if (revision === liveRevision) liveStatus = result;
+  } catch (error) {
+    if (revision === liveRevision) liveError = `现场操作失败 · ${error.message}`;
+  } finally {
+    // A delayed play response must not undo a later stop or make the UI flash LIVE.
+    if (revision === liveRevision) {
+      liveRevision++;
+      pendingCommand = "";
+      renderLiveControls();
+      pollLiveStatus();
+    }
+  }
+}
+
+engineSelect.onchange = () => { liveError = ""; renderLiveControls(); };
+livePlay.onclick = () => {
+  if (!livePlay.disabled) return transport("play", {
+    job_id: activeJobId, engine: engineSelect.value, start_sec: 0, play_generation: liveStatus.play_generation,
   });
-  if (r.ok) {
-    applyLiveStatusUI(await r.json());
-  } else {
-    const err = await r.text();
-    alert("现场播放启动失败: " + err);
+};
+livePause.onclick = () => transport("pause");
+liveSeek.onclick = () => transport("seek", { position_sec: liveElement("previewVideo").currentTime || 0 });
+liveStop.onclick = () => transport("stop");
+
+async function saveLiveSetting({ id, field, route }, value) {
+  const body = { [field]: value };
+  if (id === "Vol") body.muted = value === 0;
+  const revision = liveRevision;
+  editingSettings.add(id);
+  try {
+    const result = await postLive(route, body);
+    if (revision === liveRevision) {
+      liveStatus = result;
+      liveError = "";
+    }
+  } catch (error) {
+    liveError = `设置失败 · ${error.message}`;
+  } finally {
+    editingSettings.delete(id);
+    renderLiveControls();
     pollLiveStatus();
   }
-};
-
-document.getElementById("btnLivePause").onclick = async () => {
-  const r = await fetch("/api/live/pause", { method: "POST" });
-  if (r.ok) applyLiveStatusUI(await r.json());
-};
-
-document.getElementById("btnLiveSyncSeek").onclick = async () => {
-  const video = document.getElementById("previewVideo");
-  const pos = video ? (video.currentTime || 0) : 0;
-  const r = await fetch("/api/live/seek", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ position_sec: pos }),
-  });
-  if (r.ok) applyLiveStatusUI(await r.json());
-};
-
-document.getElementById("btnLiveStop").onclick = async () => {
-  const r = await fetch("/api/live/stop", { method: "POST" });
-  if (r.ok) applyLiveStatusUI(await r.json());
-};
-
-const volSliderEl = document.getElementById("liveVolSlider");
-volSliderEl.addEventListener("input", () => {
-  liveVolDragging = true;
-  document.getElementById("liveVolVal").textContent = `${volSliderEl.value}%`;
-});
-volSliderEl.addEventListener("change", async () => {
-  liveVolDragging = false;
-  const v = Number(volSliderEl.value);
-  await setLiveVolume(v, v === 0);
-});
-document.querySelectorAll(".btn-mini[data-vol]").forEach((btn) => {
-  btn.onclick = async () => {
-    const v = Number(btn.dataset.vol);
-    await setLiveVolume(v, v === 0);
-  };
-});
-
-const briSliderEl = document.getElementById("liveBriSlider");
-briSliderEl.addEventListener("input", () => {
-  liveBriDragging = true;
-  document.getElementById("liveBriVal").textContent = `${briSliderEl.value}%`;
-});
-briSliderEl.addEventListener("change", async () => {
-  liveBriDragging = false;
-  const r = await fetch("/api/live/brightness", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ brightness_pct: Number(briSliderEl.value) }),
-  });
-  if (r.ok) applyLiveStatusUI(await r.json());
-});
-
-const gammaSliderEl = document.getElementById("liveGammaSlider");
-if (gammaSliderEl) {
-  gammaSliderEl.addEventListener("input", () => {
-    liveGammaDragging = true;
-    document.getElementById("liveGammaVal").textContent = Number(gammaSliderEl.value).toFixed(1);
-  });
-  gammaSliderEl.addEventListener("change", async () => {
-    liveGammaDragging = false;
-    const r = await fetch("/api/live/gamma", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ gamma: Number(gammaSliderEl.value) }),
-    });
-    if (r.ok) applyLiveStatusUI(await r.json());
-  });
 }
+
+for (const setting of liveSettings) {
+  const slider = liveElement(`live${setting.id}Slider`);
+  slider.addEventListener("input", () => {
+    editingSettings.add(setting.id);
+    liveElement(`live${setting.id}Val`).textContent = settingLabel(setting.id, slider.value, false);
+  });
+  slider.addEventListener("change", () => saveLiveSetting(setting, Number(slider.value)));
+}
+document.querySelectorAll(".btn-mini[data-vol]").forEach(btn => {
+  btn.disabled = true;
+  btn.onclick = () => saveLiveSetting(liveSettings[0], Number(btn.dataset.vol));
+});
 
 setInterval(pollLiveStatus, 1800);
 pollLiveStatus();

@@ -1,5 +1,5 @@
-// UMX Live Show Showroom Agent v2 (Windows 64-bit native .NET Framework 4.x, zero external dependencies)
-// Compile: C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /platform:x64 /target:winexe /optimize+ /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /out:C:\UmxLiveShowAgent\UmxLiveShowAgent.exe C:\UmxLiveShowAgent\UmxLiveShowAgent.cs
+// UMX Live Show Agent v3: xSchedule + local DDP, with an explicit legacy MCI option.
+// Compile both UmxLiveShowAgent.cs and XSchedule.cs. See tools/Build-LiveAgent.ps1.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 
@@ -73,6 +74,9 @@ namespace UmxLiveShowAgent {
         }
 
         public static void SetVolume(double? volumePct, bool? muted) {
+#if XS_OFFLINE
+            throw new InvalidOperationException("System audio is disabled in offline tests");
+#else
             lock (_lock) {
                 try {
                     var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
@@ -96,6 +100,7 @@ namespace UmxLiveShowAgent {
                     }
                 } catch { }
             }
+#endif
         }
     }
 
@@ -103,7 +108,7 @@ namespace UmxLiveShowAgent {
     // Blocks ONLY MADRIX outbound UDP packets from 10.1.1.2:6454 at FWPM_LAYER_OUTBOUND_TRANSPORT_V4
     // even when Windows Firewall profiles are OFF and on pre-existing open UDP sockets.
     // FWPM_SESSION_FLAG_DYNAMIC guarantees the Windows kernel auto-deletes the filter if this process exits/crashes.
-    static class WfpArtNetSilencer {
+    static class LiveNetwork {
         private const uint RPC_C_AUTHN_WINNT = 10;
         private const uint FWPM_SESSION_FLAG_DYNAMIC = 0x00000001;
         private const uint FWP_ACTION_BLOCK = 0x00001001;
@@ -205,6 +210,77 @@ namespace UmxLiveShowAgent {
 
         [DllImport("fwpuclnt.dll", CallingConvention = CallingConvention.Winapi)]
         private static extern uint FwpmFilterDeleteById0(IntPtr engineHandle, ulong id);
+
+        [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint FwpmGetAppIdFromFileName0(string fileName, out IntPtr appId);
+        [DllImport("fwpuclnt.dll")]
+        private static extern void FwpmFreeMemory0(ref IntPtr data);
+
+        // xSchedule binds its IPv4 HTTP server to all interfaces. Constrain only
+        // this executable and ephemeral TCP port, independent of the Art-Net session
+        // and firewall profiles. No persistent rules. Fail before launching on error.
+        internal sealed class PlayerApiGuard : IDisposable {
+            private IntPtr handle;
+            private static void Check(uint code) {
+                if (code != 0) throw new IOException("Cannot restrict xSchedule API: 0x" + code.ToString("X8"));
+            }
+            internal PlayerApiGuard(string exe, int port) {
+                string sizeError = SelfTestStructSizes();
+                if (sizeError != "") throw new IOException(sizeError);
+                IntPtr app = IntPtr.Zero, memory = IntPtr.Zero;
+                IntPtr name = Marshal.StringToHGlobalUni("UMX xSchedule local API");
+                try {
+                    var session = new FwpmSession0 {
+                        flags = FWPM_SESSION_FLAG_DYNAMIC,
+                        displayData = new FwpmDisplayData0 { name = name }
+                    };
+                    Check(FwpmEngineOpen0(null, RPC_C_AUTHN_WINNT, IntPtr.Zero, ref session, out handle));
+                    Check(FwpmGetAppIdFromFileName0(exe, out app));
+                    var conditions = new[] {
+                        new FwpmFilterCondition0 {
+                            fieldKey = new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971"), // ALE_APP_ID
+                            conditionValue = new FwpValue0 { type = 12, val = (ulong)app.ToInt64() } // BYTE_BLOB
+                        },
+                        new FwpmFilterCondition0 {
+                            fieldKey = FWPM_CONDITION_IP_PROTOCOL,
+                            conditionValue = new FwpValue0 { type = FWP_UINT8, val = 6 }
+                        },
+                        new FwpmFilterCondition0 {
+                            fieldKey = FWPM_CONDITION_IP_LOCAL_PORT,
+                            conditionValue = new FwpValue0 { type = FWP_UINT16, val = (ulong)port }
+                        },
+                        new FwpmFilterCondition0 {
+                            fieldKey = new Guid("b235ae9a-1d64-49b8-a44c-5ff3d9095045"), // IP_REMOTE_ADDRESS
+                            matchType = 10, // FWP_MATCH_NOT_EQUAL
+                            conditionValue = new FwpValue0 { type = FWP_UINT32, val = 0x7F000001 }
+                        }
+                    };
+                    int size = Marshal.SizeOf(typeof(FwpmFilterCondition0));
+                    memory = Marshal.AllocHGlobal(size * conditions.Length);
+                    for (int i = 0; i < conditions.Length; i++)
+                        Marshal.StructureToPtr(conditions[i], IntPtr.Add(memory, size * i), false);
+                    var filter = new FwpmFilter0 {
+                        displayData = session.displayData,
+                        layerKey = new Guid("e1cd9fe7-f4b5-4273-96c0-592e487b8650"), // ALE_AUTH_RECV_ACCEPT_V4
+                        weight = new FwpValue0 { type = FWP_UINT8, val = 15 },
+                        action = new FwpmAction0 { type = FWP_ACTION_BLOCK },
+                        filterCondition = memory,
+                        numFilterConditions = (uint)conditions.Length
+                    };
+                    ulong id;
+                    Check(FwpmFilterAdd0(handle, ref filter, IntPtr.Zero, out id));
+                } catch { Dispose(); throw; }
+                finally {
+                    if (app != IntPtr.Zero) FwpmFreeMemory0(ref app);
+                    if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+                    Marshal.FreeHGlobal(name);
+                }
+            }
+            public void Dispose() {
+                if (handle != IntPtr.Zero) FwpmEngineClose0(handle);
+                handle = IntPtr.Zero;
+            }
+        }
 
         private static readonly object _lock = new object();
         private static IntPtr _engineHandle = IntPtr.Zero;
@@ -309,12 +385,17 @@ namespace UmxLiveShowAgent {
         }
     }
 
-    // --- Single-Threaded Win32 MCI Audio + H807SA-Matched 33.33fps (30ms) ArtSync RGBW Engine ---
+    // One sender owns H807SA even when switching playback engines.
     class EngineCmd {
         public string Kind;
         public string JobId;
         public string WavPath;
         public string ArtnetGzPath;
+        public string Player;
+        public string Sequence;
+        public int Frames;
+        public Func<bool> Cancelled;
+        public volatile bool TimedOut;
         public double StartSec;
         public double SeekSec;
         public ManualResetEventSlim Done = new ManualResetEventSlim(false);
@@ -325,11 +406,22 @@ namespace UmxLiveShowAgent {
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
         private static extern int mciSendStringW(string lpstrCommand, StringBuilder lpstrReturnString, int uReturnLength, IntPtr hwndCallback);
 
+#if XS_OFFLINE
+        // Test builds have no route to a controller, no WFP handoff, and no live audio.
+        internal Action<int, double, double> TestOutput;
+        internal void EndTestPlayer() { _xs.EndTestProcess(); }
+        private const string ARTNET_BIND_IP = "127.0.0.1";
+        private const int ARTNET_LOCAL_PORT = 0;
+        private const string ARTNET_TARGET_IP = "127.0.0.1";
+        private const string ARTNET_SYNC_IP = "127.0.0.1";
+        private const int ARTNET_PORT = 56456;
+#else
         private const string ARTNET_BIND_IP = "10.1.1.2";
         private const int ARTNET_LOCAL_PORT = 56454;
         private const string ARTNET_TARGET_IP = "10.1.1.10";
         private const string ARTNET_SYNC_IP = "10.255.255.255";
         private const int ARTNET_PORT = 6454;
+#endif
 
         private const double FRAME_PERIOD_MS = 30.0; // Matches H807SA <frametime value="30"/> (33.33 fps)
         private const int DARK_CUTOFF = 0;           // Preserve dim cues before gamma, brightness and white balance.
@@ -342,6 +434,11 @@ namespace UmxLiveShowAgent {
             { 59, 292 }, { 62, 292 }, { 65, 292 }, { 68, 236 }, { 71, 236 },
         };
 
+        internal static int WireLength(ushort wire) {
+            int length;
+            return MadrixUniDmxLens.TryGetValue(wire, out length) ? length : 512;
+        }
+
         private readonly ConcurrentQueue<EngineCmd> _queue = new ConcurrentQueue<EngineCmd>();
         private readonly AutoResetEvent _wake = new AutoResetEvent(false);
         private Thread _thread;
@@ -353,9 +450,17 @@ namespace UmxLiveShowAgent {
         private volatile string _lastError = "";
         private double _durationSec = 0.0;
         private double _positionSec = 0.0;
-        private double _brightnessPct = 60.0;
-        private double _gamma = 2.2;
+        private double _brightnessPct = 100.0;
+        private double _gamma = 1.0;
         private double _measuredFps = 0.0;
+        private XSchedulePlayer _xs;
+        private volatile string _player = "xschedule";
+        private volatile string _xsVersion = "";
+        private int _xsIndex = -1, _xsSkipped, _xsRepeated, _xsRejected, _xsCorrected;
+        private long _lastXsTick;
+        private bool _resumingXS;
+        private volatile bool _opening;
+        public bool Busy { get { return _playing || _opening || _madrixPaused; } }
 
         // Precomputed 256-entry perceptual-to-linear PWM LUTs (swapped atomically on setting change)
         private volatile byte[] _lutRgb = new byte[256];
@@ -391,6 +496,7 @@ namespace UmxLiveShowAgent {
         private bool _mciOpen = false;
 
         private static readonly long FramePeriodTicks = (long)Math.Round(Stopwatch.Frequency * (FRAME_PERIOD_MS / 1000.0));
+        private static readonly long MinimumXsTicks = FramePeriodTicks * 9 / 10;
         private static readonly long InterPacketTicks = Math.Max(1, Stopwatch.Frequency / 10000); // ~100 us pacing
 
         public LiveEngine() {
@@ -425,7 +531,7 @@ namespace UmxLiveShowAgent {
         }
 
         public void Start() {
-            string szErr = WfpArtNetSilencer.SelfTestStructSizes();
+            string szErr = LiveNetwork.SelfTestStructSizes();
             if (!string.IsNullOrEmpty(szErr)) _lastError = szErr;
             SetMadrixArtNetPaused(false);
             _thread = new Thread(RunLoop);
@@ -457,15 +563,33 @@ namespace UmxLiveShowAgent {
         public string SendCmd(EngineCmd cmd, int timeoutMs = 15000) {
             _queue.Enqueue(cmd);
             _wake.Set();
-            if (!cmd.Done.Wait(timeoutMs)) return "Engine command timed out";
+            if (!cmd.Done.Wait(timeoutMs)) {
+                cmd.TimedOut = true;
+                return "Engine command timed out";
+            }
             return cmd.Error;
         }
 
         public Dictionary<string, object> GetStatus() {
             double vol; bool muted;
+#if XS_OFFLINE
+            vol = 0; muted = true;
+#else
             CoreAudio.GetVolume(out vol, out muted);
+#endif
             return new Dictionary<string, object> {
                 { "ok", true },
+                { "engine", Program.PendingEngine ?? _player },
+                { "play_generation", Program.PlayGeneration },
+                { "default_engine", "xschedule" },
+                { "preparing", !_playing && (_opening || Program.PendingEngine != null) },
+                { "xschedule_available", XSchedulePlayer.Available },
+                { "xschedule_version", _xsVersion },
+                { "sequence_frame", _xsIndex },
+                { "skipped_frames", _xsSkipped },
+                { "repeated_frames", _xsRepeated },
+                { "rejected_packets", _xsRejected },
+                { "corrected_frames", _xsCorrected },
                 { "playing", _playing },
                 { "paused", _paused },
                 { "job_id", _jobId },
@@ -484,34 +608,35 @@ namespace UmxLiveShowAgent {
 
         private void EnsureUdp() {
             if (_udp != null) return;
-            try {
-                _udp = new UdpClient(new IPEndPoint(IPAddress.Parse(ARTNET_BIND_IP), ARTNET_LOCAL_PORT));
-            } catch {
-                try {
-                    _udp = new UdpClient(new IPEndPoint(IPAddress.Parse(ARTNET_BIND_IP), 0));
-                } catch {
-                    _udp = new UdpClient(0);
-                }
-            }
+            // Never allow the OS to fall back to the management LAN.
+            _udp = new UdpClient(new IPEndPoint(IPAddress.Parse(ARTNET_BIND_IP), ARTNET_LOCAL_PORT));
             _udp.EnableBroadcast = true;
             _udp.Client.SendBufferSize = 1024 * 1024;
         }
 
         private void SetMadrixArtNetPaused(bool pause) {
-            string err = WfpArtNetSilencer.SetBlocked(pause);
+#if XS_OFFLINE
+            _madrixPaused = pause;
+#else
+            string err = LiveNetwork.SetBlocked(pause);
             if (!string.IsNullOrEmpty(err)) {
                 _lastError = err;
                 if (pause) throw new Exception(err);
             } else {
                 _madrixPaused = pause;
             }
+#endif
         }
 
         private string Mci(string cmd) {
+#if XS_OFFLINE
+            throw new InvalidOperationException("Legacy audio is disabled in offline tests");
+#else
             var sb = new StringBuilder(256);
             int rc = mciSendStringW(cmd, sb, sb.Capacity, IntPtr.Zero);
             if (rc != 0) throw new Exception("MCI error " + rc + " on: " + cmd);
             return sb.ToString().Trim();
+#endif
         }
 
         private void CloseMci() {
@@ -543,8 +668,7 @@ namespace UmxLiveShowAgent {
                 int[] lens = new int[nUnis];
                 for (int i = 0; i < nUnis; i++) {
                     unis[i] = BitConverter.ToUInt16(all, 20 + i * 2);
-                    int exactLen;
-                    lens[i] = MadrixUniDmxLens.TryGetValue(unis[i], out exactLen) ? exactLen : 512;
+                    lens[i] = WireLength(unis[i]);
                 }
                 byte[] frames = new byte[expectedBytes];
                 Buffer.BlockCopy(all, headerEnd, frames, 0, expectedBytes);
@@ -585,6 +709,9 @@ namespace UmxLiveShowAgent {
 
             byte[] lutRgb = _lutRgb;
             byte[] lutW = _lutW;
+#if XS_OFFLINE
+            if (TestOutput != null) TestOutput(blackout ? -1 : _xsIndex, _brightnessPct, _gamma);
+#endif
 
             _seq++;
             if (_seq == 0) _seq = 1;
@@ -633,19 +760,90 @@ namespace UmxLiveShowAgent {
             } catch { }
         }
 
+        private void SendXSFrame(bool pausedSeek = false) {
+            // Resume can land part-way through a player tick. Bound compressed
+            // intervals without introducing a second, free-running playback clock.
+            if (!pausedSeek && !_resumingXS && _xsIndex >= 0) {
+                long earliest = _lastXsTick + MinimumXsTicks;
+                if (Stopwatch.GetTimestamp() < earliest) SpinWaitTicks(earliest);
+            }
+            long now = _clock.ElapsedMilliseconds;
+            long tick = Stopwatch.GetTimestamp();
+            int current = _xs.OutputFrame(_xsIndex, pausedSeek, tick - _lastXsTick < FramePeriodTicks * 1.5);
+            _lastXsTick = tick;
+            int p = 0;
+            for (int u = 0; u < _numUnis; u++) {
+                Buffer.BlockCopy(_xs.Frame.Pixels, p, _dmxFrames, u * 512, _uniDmxLens[u]);
+                p += _uniDmxLens[u];
+            }
+            if (!_resumingXS && !pausedSeek) {
+                if (_xsIndex == current) _xsRepeated++;
+                if (_xsIndex >= 0 && current > _xsIndex + 1) _xsSkipped += current - _xsIndex - 1;
+            }
+            _resumingXS = false;
+            _xsIndex = current;
+            SendArtnetFrame(0.0, false);
+            _positionSec = current * XSequence.StepMs / 1000.0;
+            _xsRejected = _xs.Frame.Rejected;
+            _xsCorrected = _xs.Corrected;
+            if (pausedSeek) return;
+            _fpsFramesInWindow++;
+            if (now - _fpsWindowStartMs >= 1000) {
+                _measuredFps = _fpsFramesInWindow * 1000.0 / Math.Max(1, now - _fpsWindowStartMs);
+                _fpsWindowStartMs = now;
+                _fpsFramesInWindow = 0;
+            }
+        }
+
+        private void OpenXS(EngineCmd cmd) {
+            _xs = new XSchedulePlayer(cmd.Frames);
+            _durationSec = cmd.Frames * XSequence.StepMs / 1000.0;
+            _wireUnis = XSequence.Wires;
+            _uniDmxLens = XSequence.Lengths;
+            _numUnis = _wireUnis.Length;
+            _numFrames = 1;
+            _dmxFrames = new byte[_numUnis * 512];
+            EnsureUdp();
+            _xs.Prepare(cmd.Sequence, cmd.WavPath, Math.Min(cmd.StartSec, Math.Max(0, _durationSec - 0.1)),
+                () => cmd.TimedOut || cmd.Cancelled());
+            _xsVersion = _xs.Version;
+            if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
+            SetMadrixArtNetPaused(true);
+            Thread.Sleep(35); // previous in-flight burst drains while the first cue is parked
+            if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
+            _xs.Begin();
+            if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
+            _clock.Restart();
+            _fpsWindowStartMs = 0;
+            _fpsFramesInWindow = -1; // first output is the origin, not a completed interval
+            _resumingXS = false;
+            SendXSFrame();
+            _playing = true;
+            _paused = false;
+        }
+
         private void StopInternal() {
             CloseMci();
-            _playing = false;
-            _paused = false;
-            _clock.Reset();
-            _measuredFps = 0.0;
-            if (_numUnis > 0 && _madrixPaused) {
-                for (int i = 0; i < 2; i++) {
-                    try { SendArtnetFrame(0.0, true); } catch { }
-                    Thread.Sleep(30);
+            try {
+                if (_xs != null) {
+                    var player = _xs;
+                    _xs = null;
+                    try { player.Dispose(); }
+                    catch (Exception ex) { _lastError = "xSchedule stop: " + ex.Message; }
                 }
+                if (_numUnis > 0 && _madrixPaused) {
+                    for (int i = 0; i < 2; i++) {
+                        try { SendArtnetFrame(0.0, true); } catch { }
+                        Thread.Sleep(30);
+                    }
+                }
+            } finally {
+                SetMadrixArtNetPaused(false);
+                _playing = false;
+                _paused = false;
+                _clock.Reset();
+                _measuredFps = 0.0;
             }
-            SetMadrixArtNetPaused(false);
         }
 
         private void RunLoop() {
@@ -653,13 +851,28 @@ namespace UmxLiveShowAgent {
                 EngineCmd cmd;
                 while (_queue.TryDequeue(out cmd)) {
                     try {
+                        if (cmd.TimedOut) continue;
                         if (cmd.Kind == "play") {
+                            _opening = true;
+                            if (cmd.Cancelled()) throw new OperationCanceledException("Play cancelled");
                             StopInternal();
-                            LoadArtnetBin(cmd.ArtnetGzPath);
+                            _player = cmd.Player;
                             _jobId = cmd.JobId;
                             _lastError = "";
+                            _positionSec = 0;
+                            _durationSec = 0;
+                            _measuredFps = 0;
+                            _xsIndex = -1;
+                            _xsRejected = _xsRepeated = _xsSkipped = _xsCorrected = 0;
+                            if (cmd.Player == "xschedule") {
+                                OpenXS(cmd);
+                                continue;
+                            }
+                            LoadArtnetBin(cmd.ArtnetGzPath);
+                            if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
                             SetMadrixArtNetPaused(true);
                             Thread.Sleep(35); // Let any in-flight MADRIX frame finish before we take over
+                            if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
                             Mci("open \"" + cmd.WavPath + "\" type waveaudio alias umxshow");
                             _mciOpen = true;
                             Mci("set umxshow time format milliseconds");
@@ -675,7 +888,15 @@ namespace UmxLiveShowAgent {
                             _playing = true;
                             _paused = false;
                         } else if (cmd.Kind == "pause") {
-                            if (_playing && _mciOpen) {
+                            if (_playing && _xs != null) {
+                                _xs.Pause(!_paused);
+                                _paused = !_paused;
+                                _resumingXS = !_paused;
+                                _lastPauseRefreshMs = 0;
+                                _fpsWindowStartMs = _clock.ElapsedMilliseconds;
+                                _fpsFramesInWindow = 0;
+                                _measuredFps = 0;
+                            } else if (_playing && _mciOpen) {
                                 if (!_paused) {
                                     Mci("pause umxshow");
                                     _positionSec = _clockBaseSec + _clock.Elapsed.TotalSeconds;
@@ -691,7 +912,19 @@ namespace UmxLiveShowAgent {
                                 }
                             }
                         } else if (cmd.Kind == "seek") {
-                            if (_playing && _mciOpen) {
+                            if (_playing && _xs != null) {
+                                double target = Math.Max(0.0, Math.Min(_durationSec - 0.1, cmd.SeekSec));
+                                _xs.Seek(target);
+                                _xsIndex = -1;
+                                _positionSec = target;
+                                _fpsWindowStartMs = _clock.ElapsedMilliseconds;
+                                _fpsFramesInWindow = 0;
+                                _measuredFps = 0;
+                                if (_paused) {
+                                    SendXSFrame(true);
+                                    _lastPauseRefreshMs = _clock.ElapsedMilliseconds;
+                                }
+                            } else if (_playing && _mciOpen) {
                                 double target = Math.Max(0.0, Math.Min(_durationSec - 0.05, cmd.SeekSec));
                                 int ms = (int)Math.Round(target * 1000.0);
                                 Mci("play umxshow from " + ms);
@@ -711,14 +944,30 @@ namespace UmxLiveShowAgent {
                         }
                     } catch (Exception ex) {
                         cmd.Error = ex.Message;
-                        _lastError = ex.Message;
+                        _lastError = ex is OperationCanceledException ? "" : ex.Message;
                         try { StopInternal(); } catch { }
                     } finally {
+                        _opening = false;
                         cmd.Done.Set();
                     }
                 }
 
-                if (_playing && !_paused) {
+                if (_playing && _xs != null) {
+                    try {
+                        if (_paused) {
+                            _xs.DrainPaused(5000);
+                            long now = _clock.ElapsedMilliseconds;
+                            if (_lastPauseRefreshMs == 0 || now - _lastPauseRefreshMs >= 250) {
+                                SendArtnetFrame(0.0, false);
+                                _lastPauseRefreshMs = now;
+                            }
+                        } else if (_xs.Receive(5000)) SendXSFrame();
+                        if (_xs.Finished(_paused)) StopInternal();
+                    } catch (Exception ex) {
+                        _lastError = "xSchedule: " + ex.Message;
+                        StopInternal();
+                    }
+                } else if (_playing && !_paused) {
                     long nowMs = _clock.ElapsedMilliseconds;
                     double estSec = _clockBaseSec + _clock.Elapsed.TotalSeconds;
 
@@ -799,10 +1048,23 @@ namespace UmxLiveShowAgent {
     }
 
     class Program {
+#if XS_OFFLINE
+        internal static readonly string CacheRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-cache");
+        internal static void ServeTestClient(LiveEngine engine, TcpClient client) {
+            _engine = engine;
+            HandleClient(client);
+        }
+#else
         private static readonly string CacheRoot = @"C:\UmxLiveShowAgent\cache";
+#endif
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         private static LiveEngine _engine;
+        private static int playGeneration = Guid.NewGuid().GetHashCode();
+        private static readonly object playGate = new object();
+        internal static volatile string PendingEngine;
+        internal static int PlayGeneration { get { return Volatile.Read(ref playGeneration); } }
 
+#if !XS_OFFLINE
         static void Main(string[] args) {
             Directory.CreateDirectory(CacheRoot);
             _engine = new LiveEngine();
@@ -820,15 +1082,89 @@ namespace UmxLiveShowAgent {
             }
         }
 
-        private static void DownloadIfNeeded(string url, string dstPath) {
-            if (File.Exists(dstPath) && new FileInfo(dstPath).Length > 1024) return;
+#endif
+        private static void DownloadIfNeeded(string url, string dstPath, string digest, Func<bool> cancelled) {
+            if (!Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z"))
+                throw new InvalidDataException("Missing Studio file digest. Please update the Studio server.");
+            if (File.Exists(dstPath) && XSequence.Digest(dstPath) == digest) return;
+#if XS_OFFLINE
+            throw new InvalidDataException("Offline test cache mismatch, network downloads disabled");
+#else
             Directory.CreateDirectory(Path.GetDirectoryName(dstPath));
             string tmp = dstPath + ".tmp";
-            using (var wc = new WebClient()) {
-                wc.DownloadFile(url, tmp);
+            try {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Proxy = null;
+                req.AllowAutoRedirect = false;
+                req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
+                using (var response = req.GetResponse())
+                using (var input = response.GetResponseStream())
+                using (var output = File.Create(tmp)) {
+                    var chunk = new byte[131072];
+                    int n;
+                    while ((n = input.Read(chunk, 0, chunk.Length)) > 0) {
+                        if (cancelled()) throw new OperationCanceledException("Play cancelled");
+                        output.Write(chunk, 0, n);
+                    }
+                }
+                if (XSequence.Digest(tmp) != digest) throw new InvalidDataException("Show file checksum mismatch");
+                if (File.Exists(dstPath)) File.Replace(tmp, dstPath, null);
+                else File.Move(tmp, dstPath);
+            } finally {
+                if (File.Exists(tmp)) File.Delete(tmp);
             }
-            if (File.Exists(dstPath)) File.Delete(dstPath);
-            File.Move(tmp, dstPath);
+#endif
+        }
+
+        private static void Play(NetworkStream ns, Dictionary<string, object> body) {
+            string jobId = TryGetString(body, "job_id");
+            string player = TryGetString(body, "engine");
+            if (player == "") player = "xschedule";
+            string artUrl = TryGetString(body, "artnet_url");
+            string audUrl = TryGetString(body, "audio_url");
+            string hash = TryGetString(body, "artnet_sha256");
+            string prefix = "http://192.168.1.223:8095/jobs/" + jobId + "/";
+            if (!Regex.IsMatch(jobId, @"\Ashow_\d{8}_\d{6}_[a-f0-9]{6}\z") ||
+                (player != "xschedule" && player != "legacy") ||
+                artUrl != prefix + "output/artnet_dmx_60fps.bin.gz" || audUrl != prefix + "clean_audio.wav")
+                throw new InvalidDataException("Invalid job, engine or Studio asset path");
+            if (player == "xschedule" && !XSchedulePlayer.Available)
+                throw new FileNotFoundException("xSchedule 2026.09 is not installed");
+            int generation;
+            lock (playGate) {
+                if (PendingEngine != null || _engine.Busy) throw new InvalidOperationException("Stop the current show before playing another");
+                if (TryGetDouble(body, "play_generation") != PlayGeneration)
+                    throw new OperationCanceledException("Playback cancelled or stale. Refresh Studio and try again.");
+                PendingEngine = player;
+                generation = Interlocked.Increment(ref playGeneration);
+            }
+            try {
+                var timer = Stopwatch.StartNew();
+                Func<bool> cancelled = () => generation != Volatile.Read(ref playGeneration) || timer.ElapsedMilliseconds > 85000;
+                string jDir = Path.Combine(CacheRoot, jobId);
+                string artPath = Path.Combine(jDir, "artnet_dmx_60fps.bin.gz");
+                string wavPath = Path.Combine(jDir, "clean_audio.wav");
+                DownloadIfNeeded(artUrl, artPath, hash, cancelled);
+                DownloadIfNeeded(audUrl, wavPath, TryGetString(body, "audio_sha256"), cancelled);
+                var command = new EngineCmd {
+                    Kind = "play", Player = player, JobId = jobId, ArtnetGzPath = artPath, WavPath = wavPath,
+                    StartSec = Math.Max(0, TryGetDouble(body, "start_sec") ?? 0.0), Cancelled = cancelled
+                };
+                if (player == "xschedule")
+                    command.Sequence = XSequence.Prepare(artPath, hash, cancelled, out command.Frames);
+                if (cancelled()) throw new OperationCanceledException("Play cancelled");
+                double? vol = TryGetDouble(body, "volume_pct");
+                bool? mut = TryGetBool(body, "muted");
+                if (vol.HasValue || mut.HasValue) CoreAudio.SetVolume(vol, mut);
+                double? br = TryGetDouble(body, "brightness_pct");
+                if (br.HasValue) _engine.SetBrightness(br.Value);
+                double? gm = TryGetDouble(body, "gamma");
+                if (gm.HasValue) _engine.SetGamma(gm.Value);
+                string err = _engine.SendCmd(command, 30000);
+                if (!string.IsNullOrEmpty(err)) throw new IOException(err);
+            } finally { PendingEngine = null; }
+            SendJson(ns, 200, _engine.GetStatus());
         }
 
         private static double? TryGetDouble(Dictionary<string, object> d, string k) {
@@ -897,6 +1233,7 @@ namespace UmxLiveShowAgent {
                         }
                     }
 
+                    if (contentLen < 0 || contentLen > 65536) return;
                     int bodyStart = headerEnd + 4;
                     int already = raw.Length - bodyStart;
                     byte[] bodyBytes = new byte[Math.Max(0, contentLen)];
@@ -910,6 +1247,7 @@ namespace UmxLiveShowAgent {
                         readTotal += n;
                     }
 
+                    if (readTotal != contentLen) return;
                     Dictionary<string, object> body = null;
                     if (contentLen > 0) {
                         string bodyStr = Encoding.UTF8.GetString(bodyBytes, 0, readTotal);
@@ -947,36 +1285,7 @@ namespace UmxLiveShowAgent {
                         return;
                     }
                     if (method == "POST" && path == "/play") {
-                        string jobId = TryGetString(body, "job_id");
-                        string artUrl = TryGetString(body, "artnet_url");
-                        string audUrl = TryGetString(body, "audio_url");
-                        if (string.IsNullOrEmpty(jobId) || string.IsNullOrEmpty(artUrl) || string.IsNullOrEmpty(audUrl)) {
-                            SendJson(ns, 400, new Dictionary<string, object> { { "ok", false }, { "error", "job_id, artnet_url, audio_url required" } });
-                            return;
-                        }
-                        double? vol = TryGetDouble(body, "volume_pct");
-                        bool? mut = TryGetBool(body, "muted");
-                        if (vol.HasValue || mut.HasValue) CoreAudio.SetVolume(vol, mut);
-                        double? br = TryGetDouble(body, "brightness_pct");
-                        if (br.HasValue) _engine.SetBrightness(br.Value);
-                        double? gm = TryGetDouble(body, "gamma");
-                        if (gm.HasValue) _engine.SetGamma(gm.Value);
-                        double startSec = TryGetDouble(body, "start_sec") ?? 0.0;
-
-                        string jDir = Path.Combine(CacheRoot, jobId);
-                        string artPath = Path.Combine(jDir, "artnet_dmx_60fps.bin.gz");
-                        string wavPath = Path.Combine(jDir, "clean_audio.wav");
-                        DownloadIfNeeded(artUrl, artPath);
-                        DownloadIfNeeded(audUrl, wavPath);
-
-                        string err = _engine.SendCmd(new EngineCmd {
-                            Kind = "play", JobId = jobId, ArtnetGzPath = artPath, WavPath = wavPath, StartSec = startSec
-                        }, 20000);
-                        if (!string.IsNullOrEmpty(err)) {
-                            SendJson(ns, 500, new Dictionary<string, object> { { "ok", false }, { "error", err } });
-                            return;
-                        }
-                        SendJson(ns, 200, _engine.GetStatus());
+                        Play(ns, body);
                         return;
                     }
                     if (method == "POST" && path == "/pause") {
@@ -990,7 +1299,7 @@ namespace UmxLiveShowAgent {
                     }
                     if (method == "POST" && path == "/seek") {
                         double pos = TryGetDouble(body, "position_sec") ?? 0.0;
-                        string err = _engine.SendCmd(new EngineCmd { Kind = "seek", SeekSec = pos }, 5000);
+                        string err = _engine.SendCmd(new EngineCmd { Kind = "seek", SeekSec = pos }, 8000);
                         if (!string.IsNullOrEmpty(err)) {
                             SendJson(ns, 500, new Dictionary<string, object> { { "ok", false }, { "error", err } });
                             return;
@@ -999,7 +1308,12 @@ namespace UmxLiveShowAgent {
                         return;
                     }
                     if (method == "POST" && path == "/stop") {
-                        _engine.SendCmd(new EngineCmd { Kind = "stop" }, 5000);
+                        string err;
+                        lock (playGate) {
+                            Interlocked.Increment(ref playGeneration);
+                            err = _engine.SendCmd(new EngineCmd { Kind = "stop" }, 9000);
+                        }
+                        if (!string.IsNullOrEmpty(err)) throw new IOException(err);
                         SendJson(ns, 200, _engine.GetStatus());
                         return;
                     }

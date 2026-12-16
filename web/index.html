@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UMX AI SHOW STUDIO // 生成式演出编程工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261210_v5" />
+  <link rel="stylesheet" href="/styles.css?v=20261216_xs1" />
   <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
   <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
 </head>
@@ -42,25 +42,33 @@
         <pre id="jobLogs" class="log-box"></pre>
       </div>
 
-      <div id="studioBody" class="hidden">
-        <!-- Live Showroom Stage Console (Scheme A: 60fps RGBW Art-Net + Master PC CoreAudio Volume) -->
-        <div class="card live-card">
+      <!-- Keep stop available while switching projects or rendering another show. -->
+      <div class="card live-card">
           <div class="card-head">
-            <span class="mono bold accent">LIVE SHOWROOM STAGE CONSOLE // 现场真机 60FPS RGBW 灯膜直推与主控音量台 (192.168.1.35)</span>
+            <span class="mono bold accent">LIVE SHOWROOM // 现场灯膜 · RGBW</span>
             <span id="liveStatusBadge" class="badge">CONNECTING...</span>
           </div>
           <div class="live-controls">
             <div class="live-btn-row">
-              <button id="btnLivePlay" class="btn-live-play">▶ 现场真机播放本秀</button>
-              <button id="btnLivePause" class="btn-outline">⏸ 暂停 / 继续</button>
-              <button id="btnLiveSyncSeek" class="btn-outline">⏩ 跳到当前预览秒点</button>
-              <button id="btnLiveStop" class="btn-live-stop">⏹ 停止并交还 MADRIX</button>
-              <span id="liveTimeReadout" class="mono small muted">00:00 / 00:00 · 0 fps</span>
+              <label for="liveEngine" class="mono small">播放器</label>
+              <select id="liveEngine" disabled>
+                <option value="xschedule" selected>xSchedule · 默认</option>
+                <option value="legacy">原直推 · 备用</option>
+              </select>
+              <span class="mono small muted">编程 60 fps · 输出目标 33.3 fps</span>
+              <span id="liveTimeReadout" class="mono small">00:00 / 00:00 · 实发 —</span>
             </div>
+            <div class="live-btn-row">
+              <button id="btnLivePlay" class="btn-live-play" disabled>▶ 现场播放本秀</button>
+              <button id="btnLivePause" class="btn-outline" disabled>暂停</button>
+              <button id="btnLiveSyncSeek" class="btn-outline" disabled>跳到当前预览秒点</button>
+              <button id="btnLiveStop" class="btn-live-stop" disabled>停止并交还 MADRIX</button>
+            </div>
+            <div id="liveMessage" role="status" aria-live="polite"></div>
             <div class="live-sliders">
               <div class="slider-group">
-                <span class="mono small">主控系统音量 <strong id="liveVolVal" class="accent">10%</strong></span>
-                <input type="range" id="liveVolSlider" min="0" max="100" step="1" value="10" />
+                <label for="liveVolSlider" class="mono small">主控系统音量 <strong id="liveVolVal" class="accent">—</strong></label>
+                <input type="range" id="liveVolSlider" min="0" max="100" step="1" value="0" disabled />
                 <div class="preset-row">
                   <button class="btn-mini" data-vol="0">静音</button>
                   <button class="btn-mini" data-vol="5">5%</button>
@@ -70,17 +78,17 @@
                 </div>
               </div>
               <div class="slider-group">
-                <span class="mono small">现场灯膜亮度 <strong id="liveBriVal" class="purple">60%</strong></span>
-                <input type="range" id="liveBriSlider" min="10" max="100" step="5" value="60" />
+                <label for="liveBriSlider" class="mono small">现场灯膜亮度 <strong id="liveBriVal" class="purple">100%</strong></label>
+                <input type="range" id="liveBriSlider" min="10" max="100" step="5" value="100" disabled />
               </div>
               <div class="slider-group">
-                <span class="mono small">LED GAMMA <strong id="liveGammaVal" class="accent">2.2</strong></span>
-                <input type="range" id="liveGammaSlider" min="1.0" max="2.8" step="0.1" value="2.2" />
+                <label for="liveGammaSlider" class="mono small">LED GAMMA <strong id="liveGammaVal" class="accent">1.0</strong></label>
+                <input type="range" id="liveGammaSlider" min="1.0" max="2.8" step="0.1" value="1.0" disabled />
               </div>
             </div>
           </div>
-        </div>
-
+      </div>
+      <div id="studioBody" class="hidden">
         <!-- Synchronized 60fps Frosted Ceiling Membrane Monitor + WaveSurfer -->
         <div class="card">
           <div class="card-head">
@@ -140,6 +148,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261210_v5"></script>
+  <script src="/app.js?v=20261216_xs1"></script>
 </body>
 </html>
