@@ -1,9 +1,9 @@
 """Exercise real SDK decoders with a loopback SSE server. No model or lighting access."""
 
-import asyncio
 import importlib.util
 import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -223,6 +223,78 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.call().color, "new")
         self.assertEqual(len(self.server.requests), 2)
         self.assertEqual(self.updates[-1]["attempt"], 2)
+
+    @unittest.skipUnless(importlib.util.find_spec("moderngl"), "requires Studio graph")
+    def test_19_sections_end_to_end_use_same_stream_and_report_max_three_slots(self):
+        from langgraph.config import get_stream_writer
+        from umx_show_studio import graph
+        from umx_show_studio.nodes import master_director, music_researcher, section_programmer, compiler_and_critic
+
+        ids = [f"sec_{i:02}" for i in range(19)]
+        acoustic = {"duration_sec": 19, "bpm": 120, "sections": [
+            dict(section_id=sid, role="outro", start_sec=i, end_sec=i + 1, start_bar=i, end_bar=i + 1,
+                 energy_mean=0.3, riser_slope=0, kick_density_hz=0, snare_density_hz=0, vocal_energy=0,
+                 active_stems=["piano_synth"]) for i, sid in enumerate(ids)
+        ]}
+        research = dict(genre_primary="test", genre_substyle="test", emotional_core="test", emotional_arc="test")
+        direction = dict(director_thesis="instrumental", palettes=[], section_contracts=[
+            dict(section_id=sid, ceiling_hero_plan="A", front_wall_plan="B", rear_wall_and_coves_plan="C",
+                 single_rhythm_authority="piano", palette_name="test", primary_rgb=[1,0,0], secondary_rgb=[0,1,0],
+                 accent_rgb=[0,0,1], target_spatial_coverage_pct=50, target_active_peak_luma=0.9,
+                 active_membrane_zones=["Z1"], spatial_motion_direction="forward") for sid in ids
+        ])
+        program = dict(section_id="to_be_assigned", ceiling_glsl="A", front_wall_glsl="B",
+                       rear_wall_glsl="C", cove_aux_glsl="D")
+        review = dict(overall_passed=True, overall_score=9, summary="ok")
+        for data in [research, direction, *([program] * len(ids)), review]:
+            raw = json.dumps(data)
+            self.server.replies.append([(0, argument(raw[:10])), (0.02, argument(raw[10:])), (0, completed())])
+
+        job = {"logs": []}
+        seen, slots, steps = set(), [], []
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(llm, "get_stream_writer", get_stream_writer),
+            patch.multiple(
+                graph, acoustic_mir_node=lambda _: {"acoustic": acoustic},
+                identify_and_lyrics_node=lambda _: {"song_identity": {}},
+                compile_and_simulate_node=lambda _: {"compile_errors": {}},
+                package_show_node=lambda _: {"package_manifest": {"artifacts": {"ok": True}}},
+            ),
+            patch.object(master_director, "_load_ceiling_context", return_value=({}, "")),
+            patch.object(music_researcher, "get_full_track_audio_attachment", return_value=[{"data_url": "FULL"}]),
+            patch.object(master_director, "get_membrane_audio_attachments", return_value=[{"data_url": "INST"}]),
+            patch.object(section_programmer, "get_membrane_audio_attachments",
+                         return_value=[{"data_url": "INST"}, {"data_url": "SLICE"}]),
+            patch.object(compiler_and_critic, "get_membrane_audio_attachments", return_value=[{"data_url": "INST"}]),
+        ):
+            workflow = graph.build_show_studio_graph(Path(tmp) / "test.sqlite")
+            try:
+                for mode, event in workflow.stream(
+                    {"job_id": "test", "output_dir": tmp}, config={"configurable": {"thread_id": "test"}},
+                    stream_mode=["tasks", "updates", "custom"], durability="sync",
+                ):
+                    apply_event(job, mode, event)
+                    if mode == "custom":
+                        steps.append(job["current_node"])
+                        if job["current_node"] == "master_director":
+                            self.assertEqual(event["deadline_sec"], 1800)
+                        if event["section_id"]:
+                            seen.add(event["section_id"])
+                            slots.append(len(job["progress"]["calls"]))
+            finally:
+                workflow.checkpointer.conn.close()
+        self.assertEqual(set(steps), {"web_music_researcher", "master_director", "program_section", "aesthetic_critic"})
+        self.assertEqual(seen, set(ids))
+        self.assertEqual(max(slots), 3)
+        self.assertEqual(job["artifacts"], {"ok": True})
+        self.assertEqual(len(job["completed_nodes"]), 8)
+        self.assertEqual(len(self.server.requests), 22)
+        for i, (_, body) in enumerate(self.server.requests):
+            self.assertEqual(body["reasoning"]["effort"], "max")
+            self.assertTrue(body["stream"])
+            clips = [part["audio_url"] for part in body["input"][1]["content"] if part["type"] == "input_audio"]
+            self.assertEqual(clips, ["FULL"] if i == 0 else ["INST"] if i in (1, 21) else ["INST", "SLICE"])
 
     def test_all_fallbacks_stream_with_no_audio_sent_to_other_models(self):
         self.server.replies = [403, 403, [(0, chat({"content": '{"color":"green"}'}, "stop"))]]

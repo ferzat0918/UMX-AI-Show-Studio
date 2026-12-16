@@ -35,7 +35,7 @@ class JobResumeTests(unittest.TestCase):
         audio = directory / "input_audio.mp3"
         audio.write_bytes(b"fake")
         self.invocations = []
-        self.gate, self.active, self.finished = threading.Event(), threading.Event(), threading.Event()
+        self.gate, self.active = threading.Event(), threading.Event()
         self.addCleanup(self.gate.set)
 
         def research(state):
