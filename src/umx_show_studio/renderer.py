@@ -933,11 +933,23 @@ def render_ceiling_show(
                 "-i", str(prev_raw_path),
                 "-i", str(audio_path),
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
-                "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                # A recording can end a few milliseconds before its nearest 60 Hz
+                # boundary. -shortest would then discard the final preview frame.
+                "-c:a", "aac", "-b:a", "192k", *([] if whole_song else ["-shortest"]),
+                "-movflags", "+faststart",
                 str(prev_mp4),
             ],
             check=True, capture_output=True,
         )
+        if whole_song:
+            for encoded in (mem_mp4, prev_mp4):
+                capture = cv2.VideoCapture(str(encoded))
+                try:
+                    count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+                finally:
+                    capture.release()
+                if count != n_frames:
+                    raise RuntimeError(f"{encoded.name} 含 {count} 帧，与灯光流的 {n_frames} 帧不符，已停止打包。")
         for tmp in (mem_raw_path, prev_raw_path):
             tmp.unlink(missing_ok=True)
         exported = {

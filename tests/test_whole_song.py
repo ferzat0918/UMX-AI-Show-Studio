@@ -391,6 +391,27 @@ class WholeGraphTests(unittest.TestCase):
         np.testing.assert_allclose(actual[:, 2], 255 * hats[2048] / 2, atol=1)
         self.assertFalse(actual[:, 3].any())
 
+    def test_audio_ending_two_ms_before_frame_boundary_keeps_last_frame(self):
+        import subprocess
+        from umx_show_studio.renderer import render_ceiling_show
+
+        audio = Path(self.st["audio_path"])
+        rate, samples = wavfile.read(audio)
+        wavfile.write(audio, rate, samples[:-round(rate * 0.002)])
+        _, files = render_ceiling_show(
+            audio, Path(self.st["acoustic"]["features_npz_path"]), [], {}, {}, [], 120, self.root,
+            whole_program={"source": PROGRAM},
+        )
+        for key in ("director_preview", "membrane_video"):
+            info = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,nb_frames,duration",
+                "-of", "json", files[key],
+            ]))
+            self.assertEqual(info["streams"][0]["nb_frames"], "120")
+            if key == "director_preview":
+                self.assertEqual(info["streams"][1]["codec_type"], "audio")
+                self.assertAlmostEqual(float(info["streams"][1]["duration"]), 1.998, delta=0.005)
+
     def test_failed_render_cannot_publish_partial_artnet_stream(self):
         from umx_show_studio.renderer import render_ceiling_show
         def abort(*_):
