@@ -260,9 +260,12 @@ def invoke_program(
         try:
             text, more, usage = asyncio.run(_program_turn(params, progress, idle_timeout))
         except (APIError, httpx.HTTPError, TimeoutError, StreamInterrupted, InvalidOutput) as exc:
-            if isinstance(exc, ContextExceeded) or getattr(exc, "code", "") == "context_length_exceeded":
+            code = getattr(exc, "code", "")
+            if isinstance(exc, ContextExceeded) or code in ("context_length_exceeded", "input_too_long"):
                 reason = "整曲资料已超过当前模型的上下文容量"
-            elif isinstance(exc, APIStatusError) and exc.status_code == 413:
+            elif (isinstance(exc, APIStatusError) and exc.status_code == 413) or code in (
+                "request_too_large", "string_above_max_length",
+            ):
                 reason = "整曲请求超过网关允许的请求大小"
             elif isinstance(exc, InvalidOutput):
                 reason = "模型没有返回可见程序文本"

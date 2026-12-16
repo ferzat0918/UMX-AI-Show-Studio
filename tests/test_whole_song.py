@@ -105,6 +105,13 @@ class ContextTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "整曲伴奏"):
                 whole_context.prepare_context_node(state)
 
+    def test_explicit_text_only_configuration_does_not_claim_to_attach_audio(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(whole_context, "ENABLE_NATIVE_AUDIO_CONTEXT", False):
+            prepared = whole_context.prepare_context_node(song(Path(tmp)))
+            self.assertFalse(prepared["context_info"]["has_audio"])
+            self.assertIn("关闭了音频附件", prepared["song_input"]["system"])
+            self.assertNotIn("听完伴奏", prepared["song_input"]["system"])
+
     def test_only_explicit_white_and_instrumental_channels(self):
         code = build_whole_shader("vec3 renderShow(BlockInfo b, SurfaceCoords s){return vec3(0.0);}")
         self.assertIn("float umxWhite = 0.0", code)

@@ -317,6 +317,20 @@ class GatewayTests(unittest.TestCase):
         self.assertIsNone(self.updates[-1]["deadline_sec"])
         self.assertEqual(self.updates[-1]["output_chars"], 18)
 
+    def test_whole_song_large_input_preserves_every_character_and_attachment(self):
+        # Exercise the actual SDK and decoder without sending a payload to any external model.
+        text = "BEGIN" + ("001125255" * 310_000) + "END"
+        audio = "data:audio/mpeg;base64," + ("YXNk" * 250_000)
+        self.server.replies = [[(0, {"type": "response.output_text.delta", "delta": "ok"}), (0, completed())]]
+        llm.invoke_program("gpt-6.3-astra", "system", text, audio, [])
+        self.assertEqual(len(self.server.requests), 1)
+        messages = self.server.requests[0][1]["input"]
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+        clip, payload = messages[1]["content"]
+        self.assertTrue(clip["audio_url"] == audio)
+        self.assertTrue(payload["text"] == text)
+        self.assertNotRegex(str(self.updates), "BEGIN|base64")
+
     def test_whole_program_only_explicit_length_stop_is_continuable(self):
         delta = {"type": "response.output_text.delta", "delta": "vec3 renderShow("}
         incomplete = {"type": "response.incomplete", "response": {"id": "r1", "status": "incomplete",

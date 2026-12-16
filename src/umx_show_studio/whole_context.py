@@ -91,7 +91,6 @@ def _bar_table(t: np.ndarray, curves: dict, downbeats: np.ndarray, duration: flo
 def build_song_context(state: ShowProjectState) -> dict[str, Any]:
     ac = membrane_acoustics(state["acoustic"])
     # These are the analyzer's musical estimates, never playback switches or prescribed light levels.
-    ac.pop("stems_dir", None)
     npz = ac.pop("features_npz_path")
     with np.load(npz, allow_pickle=False) as features:
         if str(features.get("membrane_route", "")) != MEMBRANE_ROUTE:
@@ -136,8 +135,9 @@ def prepare_context_node(state: ShowProjectState) -> dict[str, Any]:
     text = json.dumps(context, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     text += "\n以下是系统已提供的 GLSL 接口。\n" + WHOLE_PREAMBLE
     audio = accompaniment(state)
+    system = SYSTEM if audio else SYSTEM.replace("从头到尾听完伴奏，", "本工程关闭了音频附件，请使用器乐数据，")
     summary = {
-        "text_chars": len(text) + len(SYSTEM), "has_audio": bool(audio),
+        "text_chars": len(text) + len(system), "has_audio": bool(audio),
         "markers": len(context["acoustic_estimates"]["sections"]),
         "frames": context["samples"]["frame_count"], "tracks": len(context["samples"]["tracks"]),
         "blocks": len(context["space"]["atomic_blocks"]), "bars": len(context["bars"]),
@@ -146,7 +146,7 @@ def prepare_context_node(state: ShowProjectState) -> dict[str, Any]:
         # SQLite keeps the exact first turn across repairs and maintenance. Audio stays in its file cache.
         "pipeline": WHOLE_SONG,
         "song_input": {
-            "system": SYSTEM, "text": text, "audio_sha256": hashlib.sha256(audio.encode()).hexdigest(),
+            "system": system, "text": text, "audio_sha256": hashlib.sha256(audio.encode()).hexdigest(),
             "model": MODEL_PROGRAMMER, "effort": REASONING_EFFORT,
         },
         "context_info": summary,
