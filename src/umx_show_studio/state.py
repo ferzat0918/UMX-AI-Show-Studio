@@ -207,7 +207,19 @@ class CriticReport(BaseModel):
     section_critiques: list[SectionCritique] = Field(default_factory=list)
 
 
+WHOLE_SONG = "whole_song_v1"
+
+
 class ShowProjectState(TypedDict, total=False):
+    pipeline: str
+    references: dict[str, Any]
+    song_input: dict[str, str]
+    context_info: dict[str, Any]
+    dialogue: list[dict[str, str]]
+    partial_reply: str
+    whole_program: dict[str, Any]
+    compile_feedback: str
+    rejected_programs: list[str]
     job_id: str
     audio_path: str
     output_dir: str

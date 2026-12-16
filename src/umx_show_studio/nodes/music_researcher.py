@@ -38,8 +38,8 @@ def _search_netease_reviews(title: str, artist: str) -> dict[str, Any]:
             )
             hot = cr.json().get("hotComments", [])
             comments = [
-                {"likes": c.get("likedCount", 0), "text": (c.get("content") or "")[:240]}
-                for c in hot[:8]
+                {"likes": c.get("likedCount", 0), "text": (c.get("content") or "")}
+                for c in hot
                 if c.get("content")
             ]
             return {
@@ -70,7 +70,7 @@ def _search_web_snippets(query: str, max_results: int = 4) -> list[dict[str, str
                         downloaded = trafilatura.fetch_url(url)
                         if downloaded:
                             text = trafilatura.extract(downloaded, include_comments=False) or ""
-                            extracted = text[:1200]
+                            extracted = text
                     except Exception:
                         pass
                 results.append({
@@ -84,12 +84,7 @@ def _search_web_snippets(query: str, max_results: int = 4) -> list[dict[str, str
     return results
 
 
-def web_music_researcher_node(state: ShowProjectState) -> dict[str, Any]:
-    """LangGraph Node: Synthesizes CulturalDossier from web reviews, NetEase hot comments, lyrics & acoustic metrics."""
-    identity = state.get("song_identity") or {}
-    acoustic = state.get("acoustic") or {}
-    lyrics = state.get("lyrics") or []
-
+def _gather_references(identity: dict[str, Any]) -> dict[str, Any]:
     title = identity.get("title", "Unknown Track")
     artist = identity.get("artist", "Unknown Artist")
     is_generic = title in ("开场秀", "Unknown Track") and artist == "Unknown Artist"
@@ -99,6 +94,29 @@ def web_music_researcher_node(state: ShowProjectState) -> dict[str, Any]:
     if not is_generic:
         q = f"{title} {artist} 乐评 曲风 情绪 分析 OR review genre"
         web_hits = _search_web_snippets(q, max_results=4)
+
+    return {"netease_reviews": netease_data, "web_research_hits": web_hits}
+
+
+def collect_references_node(state: ShowProjectState) -> dict[str, Any]:
+    """Keep the original sources. Interpretation belongs to the whole-song conversation."""
+    refs = _gather_references(state.get("song_identity") or {})
+    comments = len(refs["netease_reviews"].get("hot_comments", []))
+    hits = len(refs["web_research_hits"])
+    return {
+        "references": refs,
+        "logs": [f"[资料] 乐评 {comments} 条，网页 {hits} 条，已汇入整曲资料"],
+    }
+
+
+def web_music_researcher_node(state: ShowProjectState) -> dict[str, Any]:
+    """LangGraph Node: Synthesizes CulturalDossier from web reviews, NetEase hot comments, lyrics & acoustic metrics."""
+    identity = state.get("song_identity") or {}
+    acoustic = state.get("acoustic") or {}
+    lyrics = state.get("lyrics") or []
+
+    refs = _gather_references(identity)
+    netease_data, web_hits = refs["netease_reviews"], refs["web_research_hits"]
 
     lyrics_sample = "\n".join(
         f"[{l['start_sec']:.1f}s] {l['text']}" for l in lyrics

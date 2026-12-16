@@ -1084,6 +1084,9 @@ def acoustic_mir_node(state: ShowProjectState) -> dict[str, Any]:
         downbeats=downbeats.astype(np.float32),
         kick_times=kick_times.astype(np.float32),
         snare_times=snare_times.astype(np.float32),
+        hihat_times=hihat_times.astype(np.float32),
+        melody_times=melody_times.astype(np.float32),
+        chord_times=chord_times.astype(np.float32),
     )
 
     key_moments = [

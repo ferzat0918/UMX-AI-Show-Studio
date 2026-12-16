@@ -16,7 +16,7 @@ void main() {
 }
 """
 
-MEMBRANE_PREAMBLE = """
+_LEGACY_HEADER = """
 #version 330 core
 precision highp float;
 
@@ -71,11 +71,14 @@ uniform vec3 u_secondaryColor;
 uniform vec3 u_accentColor;
 uniform sampler2D u_blockMask;
 
+"""
+
+GEOMETRY_CONSTANTS = """
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
 
 // --- 3D Architectural Surface Constants ---
-const int SURFACE_CEILING    = 1; // #1 HERO: Z1..Z6 Center Ceiling + L_WING/R_WING Corridor Ceiling
+const int SURFACE_CEILING    = 1; // Z1..Z6 Center Ceiling + L_WING/R_WING Corridor Ceiling
 const int SURFACE_FRONT_WALL = 2; // #2 FRONT WALL: Q1..Q9 (above LED) + Q18..Q10 (below LED)
 const int SURFACE_REAR_WALL  = 3; // #3 REAR WALL: #32 后 (vertical rear wall)
 const int SURFACE_AUX_COVE   = 4; // #4 AUX COVES: d1 (front recessed cove) + d2 (rear recessed cove)
@@ -92,6 +95,9 @@ const int BLK_Z4 = 24; const int BLK_Z5 = 25; const int BLK_Z6 = 26;
 const int BLK_D1 = 30; const int BLK_D2 = 31; const int BLK_REAR = 32;
 const int BLK_L_WING = 33; const int BLK_R_WING = 34;
 
+"""
+
+_LEGACY_EFFECTS = """
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 vec3 sat3(vec3 x) { return clamp(x, 0.0, 1.0); }
 
@@ -322,6 +328,9 @@ float beamAdditiveStack(int zRow, float progress) {
     return 0.0;
 }
 
+"""
+
+GEOMETRY_GLSL = """
 // BlockInfo decoded from 160x264 block_id_mask.png:
 struct BlockInfo {
     int id;        // 1..18=Q1..Q18, 21..26=Z1..Z6, 30=d1, 31=d2, 32=Rear, 33=L_WING, 34=R_WING
@@ -404,7 +413,7 @@ SurfaceCoords getSurfaceCoords(ivec2 madrixPx, BlockInfo blk) {
 
     float fx = float(madrixPx.x);
     if (blk.zone == 2) {
-        // Center Ceiling Hero Z1..Z6 (x=35..127, exact center x=81.0)
+        // Center Ceiling Z1..Z6 (x=35..127, exact center x=81.0)
         sc.surface = SURFACE_CEILING;
         sc.isWing = false;
         sc.u = clamp((fx - 35.0) / 92.0, 0.0, 1.0);
@@ -459,6 +468,8 @@ SurfaceCoords getSurfaceCoords(ivec2 madrixPx, BlockInfo blk) {
     return sc;
 }
 """
+
+MEMBRANE_PREAMBLE = _LEGACY_HEADER + GEOMETRY_CONSTANTS + _LEGACY_EFFECTS + GEOMETRY_GLSL
 
 MEMBRANE_EPILOGUE = """
 void main() {

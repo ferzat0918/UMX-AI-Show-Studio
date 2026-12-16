@@ -128,16 +128,11 @@ def _cache_valid(src: Path, cached: Path) -> bool:
 
 
 def _full_mp3(src: Path, cache_dir: Path, duration_sec: float | None, label: str) -> list[dict[str, str]]:
-    is_long = bool(duration_sec and duration_sec > 1140.0)
-    bitrate = "48k" if is_long else AUDIO_FULL_BITRATE
-    out_file = cache_dir / f"full_track_{AUDIO_SAMPLE_RATE}_{bitrate}.mp3"
-
+    # Version the cache so a legacy 19-minute excerpt can never pass as a full song.
+    out_file = cache_dir / f"complete_v2_{AUDIO_SAMPLE_RATE}_{AUDIO_FULL_BITRATE}.mp3"
     with _AUDIO_LOCK:
         if not _cache_valid(src, out_file):
-            cmd = ["-i", str(src)]
-            if is_long:
-                cmd.extend(["-t", "1140"])
-            cmd.extend(["-ac", "1", "-ar", str(AUDIO_SAMPLE_RATE), "-b:a", bitrate])
+            cmd = ["-i", str(src), "-ac", "1", "-ar", str(AUDIO_SAMPLE_RATE), "-b:a", AUDIO_FULL_BITRATE]
             if not _transcode_mp3_atomic(cmd, out_file):
                 return []
 
