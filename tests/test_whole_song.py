@@ -64,6 +64,11 @@ class ContextTests(unittest.TestCase):
             state = song(Path(tmp), 1109)
             ctx = whole_context.build_song_context(state)
             self.assertEqual(len(ctx["space"]["atomic_blocks"]), 29)
+            from umx_show_studio.renderer import _get_artnet_lut
+            lut = _get_artnet_lut()
+            positions = {(x, y) for block in ctx["space"]["atomic_blocks"] for y, xs in block["x_by_y"].items() for x in xs}
+            self.assertEqual(len(positions), 4459)
+            self.assertEqual(positions, set(zip(lut["pix_xs"], lut["pix_ys"])))
             self.assertEqual(len(ctx["acoustic_estimates"]["sections"]), 19)
             self.assertEqual(len(ctx["events_sec"]["hihat_times"]), 123)
             self.assertAlmostEqual(ctx["events_sec"]["hihat_times"][-1], 1109 / 60 - 0.01, places=5)
@@ -285,6 +290,37 @@ class WholeGraphTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in second[2:]], ["assistant", "user"])
         self.assertIn("unknownName", second[2]["content"])
         self.assertIn(state.values["compile_feedback"], second[3]["content"])
+
+    def test_every_onset_can_be_queried_even_across_texture_rows(self):
+        import gzip
+        from umx_show_studio.renderer import _get_artnet_lut, render_ceiling_show
+
+        features_path = Path(self.st["acoustic"]["features_npz_path"])
+        with np.load(features_path) as stored:
+            features = {k: stored[k] for k in stored.files}
+        features.update(hihat_times=np.linspace(0, 1.99, 2137, dtype="f4"), chord_times=np.empty(0, "f4"))
+        np.savez(features_path, **features)
+        program = """vec3 renderShow(BlockInfo b, SurfaceCoords sc) {
+            float voice = musicAt(u_time).voices.x;
+            int i = eventsThrough(EVENT_HIHAT, u_time);
+            if (eventCount(EVENT_HIHAT) != 2137 || eventTime(EVENT_CHORD, 0) != -1.0) setWhite(1.0);
+            return vec3(voice, eventTime(EVENT_HIHAT, i-1) / 2.0, eventTime(EVENT_HIHAT, 2048) / 2.0);
+        }"""
+        _, files = render_ceiling_show(
+            Path(self.st["audio_path"]), features_path, [], {}, {}, [], 120, self.root,
+            export_artnet_only=True, whole_program={"source": program},
+        )
+        raw = gzip.decompress(Path(files["artnet_stream"]).read_bytes())
+        dmx = np.frombuffer(raw, offset=100, dtype="u1").reshape(120, 40, 512)
+        lut = _get_artnet_lut()
+        slot, offset = lut["pix_slots"][0], lut["pix_offs"][0]
+        actual = dmx[:, slot, offset:offset+4]
+        hats = features["hihat_times"]
+        indices = np.searchsorted(hats, features["t"], side="right") - 1
+        np.testing.assert_allclose(actual[:, 0], 255 * features["piano_voices"][:, 0], atol=1)
+        np.testing.assert_allclose(actual[:, 1], 255 * hats[indices] / 2, atol=1)
+        np.testing.assert_allclose(actual[:, 2], 255 * hats[2048] / 2, atol=1)
+        self.assertFalse(actual[:, 3].any())
 
     def test_failed_render_cannot_publish_partial_artnet_stream(self):
         from umx_show_studio.renderer import render_ceiling_show

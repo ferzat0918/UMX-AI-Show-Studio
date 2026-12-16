@@ -8,7 +8,6 @@ from typing import Mapping
 import numpy as np
 
 from .glsl_lib import GEOMETRY_CONSTANTS, GEOMETRY_GLSL
-from .membrane_routing import has_vocal_cue
 
 # The same table defines the context traces and the exact GPU texture layout.
 # Each group is one RGBA32F texel. Never upload the separate LED-only channels.
@@ -17,6 +16,10 @@ TRACKS = {
     "piano": "stem_piano", "note": "note_env", "chord": "chord_env", "pitch": "note_pitch",
     "drums": "drums_curve", "harmonic": "harmonic_curve", "low": "sub_bass", "air": "high_air",
     "rms": "rms", "energy": "local_energy", "power": "power_curve", "rise": "riser_slope",
+}
+EVENTS = {
+    "BEAT": "beat_times", "DOWNBEAT": "downbeats", "KICK": "kick_times", "SNARE": "snare_times",
+    "HIHAT": "hihat_times", "MELODY": "melody_times", "CHORD": "chord_times",
 }
 TEXTURE_WIDTH = 1024
 
@@ -41,6 +44,49 @@ def music_texture(features: Mapping[str, np.ndarray]) -> np.ndarray:
         chunk = data[i * TEXTURE_WIDTH:(i + 1) * TEXTURE_WIDTH]
         result[i, :, :len(chunk), :] = chunk.transpose(1, 0, 2)
     return result.reshape(height * 5, TEXTURE_WIDTH, 4)
+
+
+def event_texture(features: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Each lane starts with a count, then all onset times as float32 seconds, across as many rows as needed."""
+    lanes = [features[key] for key in EVENTS.values()]
+    rows = 1 + max(map(len, lanes)) // TEXTURE_WIDTH
+    data = np.zeros((len(lanes), rows * TEXTURE_WIDTH), dtype="f4")
+    for lane, values in enumerate(lanes):
+        if values.ndim != 1 or not np.isfinite(values).all() or np.any(np.diff(values) < 0):
+            raise ValueError("器乐事件时间无效，请重新分析。")
+        data[lane, 0] = len(values)
+        data[lane, 1:1 + len(values)] = values
+    return data.reshape(len(lanes) * rows, TEXTURE_WIDTH)
+
+
+_EVENT_API = "uniform sampler2D u_events;\n" + "".join(
+    f"const int EVENT_{name} = {index};\n" for index, name in enumerate(EVENTS)
+) + """
+// Query the actual event grid even when tempo changes. Indices are zero-based.
+float umxReadEvent(int lane, int index) {
+    ivec2 size = textureSize(u_events, 0);
+    int y = lane * (size.y / UMX_EVENT_LANES) + index / size.x;
+    return texelFetch(u_events, ivec2(index % size.x, y), 0).r;
+}
+int eventCount(int lane) {
+    if (lane < 0 || lane >= UMX_EVENT_LANES) return 0;
+    return int(umxReadEvent(lane, 0));
+}
+float eventTime(int lane, int index) {
+    if (index < 0 || index >= eventCount(lane)) return -1.0;
+    return umxReadEvent(lane, 1 + index);
+}
+// Count of events at or before a time. Also the index of the next event.
+int eventsThrough(int lane, float seconds) {
+    int lo = 0, hi = eventCount(lane);
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (umxReadEvent(lane, mid + 1) <= seconds) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+""".replace("UMX_EVENT_LANES", str(len(EVENTS)))
 
 
 _HEADER = """#version 330 core
@@ -89,7 +135,7 @@ float umxWhite = 0.0;
 void setWhite(float value) { umxWhite = value; } // optional, independent W emitter
 """
 
-WHOLE_PREAMBLE = _HEADER + GEOMETRY_CONSTANTS + GEOMETRY_GLSL
+WHOLE_PREAMBLE = _HEADER + _EVENT_API + GEOMETRY_CONSTANTS + GEOMETRY_GLSL
 
 _EPILOGUE = """
 void main() {
@@ -108,6 +154,8 @@ void main() {
 
 def build_whole_shader(source: str) -> str:
     code = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
-    if has_vocal_cue(code):
+    # Reserve the disconnected legacy channels, without rejecting an instrumental
+    # helper named "voice" or a piano part called "voicing".
+    if re.search(r"\b(?:u_midVocal|u_stemVocal(?:Echo)?|zVocalBreath)\b", code):
         raise ValueError("灯膜使用器乐轨迹。人声与歌词通道已单独留给 LED。")
     return WHOLE_PREAMBLE + "\n#line 1\n" + source + "\n" + _EPILOGUE

@@ -20,7 +20,7 @@ from scipy.optimize import nnls
 from .config import CONTEXT_DIR, MEMBRANE_H, MEMBRANE_W, RENDER_FPS
 from .glsl_lib import VERTEX_SHADER_SRC, build_membrane_fragment_shader
 from .membrane_routing import MEMBRANE_ROUTE
-from .whole_shader import build_whole_shader, music_texture
+from .whole_shader import build_whole_shader, event_texture, music_texture
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +353,7 @@ def render_ceiling_show(
     mem_fbo_b = ctx.framebuffer(color_attachments=[mem_tex_b])
 
     compiled_mem: dict[str, tuple[moderngl.Program, moderngl.VertexArray]] = {}
-    music_tex = None
+    music_tex = event_tex = None
     try:
         for sec in sections:
             sid = sec["section_id"]
@@ -377,6 +377,13 @@ def render_ceiling_show(
                     music_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
                     music_tex.use(location=1)
                     mp["u_music"].value = 1
+                if "u_events" in mp:
+                    events = event_texture(feats)
+                    height, width = events.shape
+                    event_tex = ctx.texture((width, height), 1, events.tobytes(), dtype="f4")
+                    event_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+                    event_tex.use(location=2)
+                    mp["u_events"].value = 2
             mvao = ctx.simple_vertex_array(mp, vbo, "in_pos")
             compiled_mem[sid] = (mp, mvao)
     except Exception:
@@ -776,6 +783,8 @@ def render_ceiling_show(
         mem_tex.release()
         if music_tex is not None:
             music_tex.release()
+        if event_tex is not None:
+            event_tex.release()
         block_tex.release()
         vbo.release()
         ctx.release()
