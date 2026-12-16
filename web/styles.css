@@ -270,3 +270,18 @@ body {
   .progress-heading, .model-call { gap: 4px 10px; }
   .model-call span:nth-child(3) { flex-basis: 100%; }
 }
+
+/* One conversation, one full-width source listing. */
+#contextSummary:not(:empty) { color: #bdb8cc; margin-top: 3px; overflow-wrap: anywhere; }
+#studioBody { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid-2.single-source { grid-template-columns: minmax(0, 1fr); }
+.song-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.song-details { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; }
+.song-details dt { color: #a0aabb; }
+.song-details dd { margin: 0; overflow-wrap: anywhere; }
+.single-source .code-box { margin: 0; max-height: 60vh; }
+@media (max-width: 850px) {
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .upload-bar { flex-wrap: wrap; }
+}

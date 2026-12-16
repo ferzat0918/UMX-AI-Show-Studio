@@ -99,9 +99,74 @@ async function run() {
     await emit(1, { ...other, status: "failed" });
     assert.equal(await page.locator("#jobProgress").isVisible(), false);
     assert.equal(await page.locator(".step-pill.active").count(), 0);
+    const context = { markers: 19, blocks: 29, tracks: 20, frames: 16955, has_audio: true, text_chars: 1042116 };
+    const whole = {
+      ...job, pipeline: "whole_song_v1", current_node: "program_show", context_info: context,
+      created_at: new Date((base - 2981) * 1000).toISOString(),
+      completed_nodes: ["acoustic_mir", "identify_and_lyrics", "collect_references", "prepare_context"],
+      logs: ["[整曲] 19 个声学标记仅供参考，20 路器乐数据，16955 帧，29 块灯膜，含整曲伴奏"],
+      progress: { started_at: base - 2700, calls: { main: { ...main, deadline_sec: null, started_at: base - 2700, turn: 1 } } },
+    };
+    await page.evaluate(j => renderJobStatus(j), whole);
+    assert.equal(await text(".step-pill.active"), "5. AI 整曲编程");
+    assert.equal(await page.locator(".step-pill").count(), 7);
+    assert.equal(await page.locator(".model-call").count(), 1);
+    assert.match(await text("#jobProgress"), /19 个声学参考标记/);
+    assert.match(await text("#jobProgress"), /45:0[0-9]/);
+    assert.doesNotMatch(await text("#pipelineBanner"), /30:00|逐段|审美|1 \/ 19|重试/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+    if (process.env.UI_WHOLE_MOBILE) await panel.screenshot({ path: process.env.UI_WHOLE_MOBILE });
+    await page.setViewportSize({ width: 1360, height: 910 });
+    if (process.env.UI_WHOLE) await panel.screenshot({ path: process.env.UI_WHOLE });
+    await page.evaluate(j => renderJobStatus(j), {
+      ...whole, repairs: 1, context_info: { ...context, input_tokens: 381234 },
+      progress: { started_at: base, calls: { main: { ...main, deadline_sec: null, turn: 2 } } },
+    });
+    assert.match(await text("#progressTitle"), /编译修正 1 次/);
+    assert.match(await text("#modelCalls"), /第 2 轮/);
+    assert.match(await text("#contextSummary"), /381,234 tokens/);
+    await page.evaluate(j => renderJobStatus(j), {
+      ...whole, current_node: "package_show", progress: { started_at: base, calls: {}, frames_done: 360, frames_total: 16955 },
+    });
+    assert.match(await text("#progressTitle"), /360 \/ 16,955 帧/);
+    const result = {
+      mode: "whole_song_v1", artifacts: { director_preview_url: "/none" },
+      song_identity: { title: "Sunny", artist: "Offline" }, context_info: { ...context, turns: 2, input_tokens: 381234 },
+      whole_program: { source: "vec3 renderShow(BlockInfo b, SurfaceCoords sc) { return vec3(0.); }",
+        model: "gpt-6.3-astra", notes: "<b>Test</b>", compiled: true, repairs: 1 },
+      metrics: { spatial_coverage_mean_pct: 40.5, whole_ceiling_mean_luma: 0.22, mean_optical_flux: 0.01 },
+      acoustic: { bpm: 123, sections: Array.from({ length: 19 }, (_, i) => ({
+        section_id: "ref_" + i, start_sec: i, end_sec: i + 1, role: "intro",
+      })) },
+    };
+    await page.evaluate(m => {
+      window.regionHandlers = [];
+      window.WaveSurfer = {
+        create: () => ({ on: (_, cb) => cb(), destroy() {} }),
+        Regions: { create: () => ({ addRegion: () => ({ on: (_, cb) => window.regionHandlers.push(cb) }) }) },
+      };
+      renderManifest(m);
+    }, result);
+    assert.match(await text("#criticBadge"), /1 份整曲程序 · 19 个声学参考标记/);
+    assert.equal(await text("#scoreBox"), "<b>Test</b>");
+    assert.equal(await page.locator("#scoreBox b").count(), 0);
+    assert.equal(await page.locator("#sectionTabs button").count(), 0);
+    assert.equal(await page.locator("#legacyContract").isVisible(), false);
+    await page.evaluate(() => window.regionHandlers[18]());
+    assert.equal(await text("#membraneCode"), result.whole_program.source);
+    assert.doesNotMatch(await text("#sectionMeta"), /Tier|NaN|undefined|对称/);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+    await page.evaluate(m => renderManifest(m), {
+      mode: "ceiling_membrane_focused", artifacts: result.artifacts, acoustic: result.acoustic,
+      section_programs: { ref_0: { membrane_glsl_body: "legacy code" } },
+    });
+    assert.equal(await page.locator("#legacyContract").isVisible(), true);
+    assert.equal(await page.locator("#sectionTabs button").count(), 19);
+    assert.equal(await text("#membraneCode"), "legacy code");
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
-    console.log("PASS studio progress, elapsed, retries, parallel calls, offline, stale events, phone");
+    console.log("PASS whole-song + legacy progress, long turns, renders, markers, source, project switch, phone");
   } finally {
     await browser.close();
   }

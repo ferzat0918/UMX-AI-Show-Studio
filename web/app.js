@@ -1,4 +1,14 @@
-const PIPELINE_ORDER = [
+const WHOLE_SONG = "whole_song_v1";
+const SONG_STEPS = [
+  ["acoustic_mir", "1. 器乐分析"],
+  ["identify_and_lyrics", "2. 识曲与歌词"],
+  ["collect_references", "3. 检索乐评"],
+  ["prepare_context", "4. 汇集整曲资料"],
+  ["program_show", "5. AI 整曲编程"],
+  ["compile_show", "6. GPU 编译"],
+  ["package_show", "7. 渲染与打包"],
+];
+const LEGACY_STEPS = [
   ["acoustic_mir", "1. 四轨声学拆解"],
   ["identify_and_lyrics", "2. 识曲与逐字歌词"],
   ["web_music_researcher", "3. 检索与音乐研究"],
@@ -27,16 +37,21 @@ let wavesurfer = null;
 let currentManifest = null;
 let progressSnapshot = null;
 let disconnected = false;
-const STEP_LABEL = Object.fromEntries(PIPELINE_ORDER.map(([id, label]) => [id, label.slice(3)]));
+function stepList(job) {
+  return job.pipeline === WHOLE_SONG ? SONG_STEPS : LEGACY_STEPS;
+}
+function stepLabel(job) {
+  return stepList(job).find(([id]) => id === job.current_node)?.[1].slice(3);
+}
 const PHASE_LABEL = {
   waiting: "等待模型响应", processing: "模型处理中", reasoning: "正在推理",
   generating: "正在生成", validating: "正在校验", interrupted: "本次请求中断",
 };
 
 function jobMeta(job) {
-  if (job.status === "interrupted") return "已中断 · " + (STEP_LABEL[job.current_node] || "未完成");
-  if (job.status === "completed") return "已完成";
-  return [job.status.toUpperCase(), STEP_LABEL[job.current_node]].filter(Boolean).join(" · ");
+  if (job.status === "interrupted") return "已中断 · " + (stepLabel(job) || "未完成");
+  if (job.status === "completed") return job.pipeline === WHOLE_SONG ? "已完成 · 整曲" : "已完成";
+  return [job.status.toUpperCase(), stepLabel(job)].filter(Boolean).join(" · ");
 }
 
 async function refreshJobs() {
@@ -117,16 +132,36 @@ function renderProgress() {
   const elapsed = start => Math.max(0, Math.floor(now - start));
   const calls = Object.values(progress?.calls || {});
   const node = job.current_node;
-  const title = STEP_LABEL[node] || "等待编排";
+  const title = stepLabel(job) || "等待编排";
   const label = node === "program_section" && progress?.sections_total
     ? `${title} · 本轮完成 ${progress.sections_done} / ${progress.sections_total} 段`
     : node === "web_music_researcher" ? (calls.length ? "AI 整理曲风与情绪分析" : "检索歌曲资料") : title;
+  const whole = job.pipeline === WHOLE_SONG;
+  const context = job.context_info;
+  const summary = [];
+  if (whole && context) {
+    summary.push(context.has_audio ? "完整伴奏" : "器乐数据", context.tracks + " 路轨迹",
+      context.blocks + " 块灯膜", context.markers + " 个声学参考标记");
+    if (Number.isFinite(context.input_tokens)) {
+      summary.push("上一轮输入 " + context.input_tokens.toLocaleString("zh-CN") + " tokens");
+    } else if (context.text_chars) {
+      summary.push("资料文本 " + context.text_chars.toLocaleString("zh-CN") + " 字符");
+    }
+  }
+  document.getElementById("contextSummary").textContent = summary.join("  ·  ");
   const heading = document.getElementById("progressTitle");
-  if (heading.textContent !== label) heading.textContent = label;
+  let caption = label;
+  if (node === "program_show") caption += " · 同一对话" + (job.repairs ? " · 编译修正 " + job.repairs + " 次" : "");
+  if (whole && node === "package_show" && progress?.frames_total) {
+    caption += progress.frames_done === progress.frames_total
+      ? " · 正在编码视频"
+      : " · 已渲染 " + progress.frames_done.toLocaleString("zh-CN") + " / " + progress.frames_total.toLocaleString("zh-CN") + " 帧";
+  }
+  if (heading.textContent !== caption) heading.textContent = caption;
   const timing = [];
   if (progress) timing.push(`本步 ${fmtMMSS(elapsed(progress.started_at))}`);
   if (job.created_at) timing.push(`总用时 ${fmtMMSS(elapsed(Date.parse(job.created_at) / 1000))}`);
-  timing.push(`本步重试 ${progress?.retries || 0} 次`);
+  if (!whole) timing.push(`本步重试 ${progress?.retries || 0} 次`);
   document.getElementById("progressTiming").textContent = timing.join("  ·  ");
 
   const list = document.getElementById("modelCalls");
@@ -143,7 +178,7 @@ function renderProgress() {
     const age = call.last_event_at ? elapsed(call.last_event_at) : null;
     const time = fmtMMSS(elapsed(call.started_at));
     const details = [
-      `第 ${call.attempt} 次请求`,
+      call.turn ? `第 ${call.turn} 轮` : `第 ${call.attempt} 次请求`,
       call.deadline_sec ? `${time} / ${fmtMMSS(call.deadline_sec)}` : time,
     ];
     if (call.output_chars) details.push(`已接收 ${call.output_chars.toLocaleString("zh-CN")} 字符`);
@@ -179,7 +214,7 @@ function renderJobStatus(job) {
   }
   const doneSet = new Set(job.completed_nodes || []);
   const stepsEl = document.getElementById("pipelineSteps");
-  stepsEl.innerHTML = PIPELINE_ORDER.map(([id, label]) => {
+  stepsEl.innerHTML = stepList(job).map(([id, label]) => {
     const cls = running && job.current_node === id ? "active" : (doneSet.has(id) ? "done" : "");
     return `<span class="step-pill ${cls}">${label}</span>`;
   }).join("");
@@ -197,14 +232,67 @@ function renderJobStatus(job) {
   }
 }
 
+function manifestLayout(whole) {
+  const headings = {
+    waveCaption: ["点击声学标记可跳转试听。整首歌共用一份程序。", "点击彩色段落块跳转，并查看该段灯膜源码"],
+    dossierHeading: ["CONTEXT // 整曲资料", "CULTURAL DOSSIER // 联网乐评与歌曲情绪档案"],
+    scoreHeading: ["DESIGN // 创作说明", "MASTER VISUAL SCORE // 天幕总导演建筑光影总谱"],
+    codeHeading: ["GLSL // 整曲源码", "GLSL // 分段源码与导演契约"],
+  };
+  for (const [id, labels] of Object.entries(headings)) {
+    document.getElementById(id).textContent = labels[whole ? 0 : 1];
+  }
+  for (const id of ["legacyContract", "sourceLabel", "sectionTabs"]) {
+    document.getElementById(id).classList.toggle("hidden", whole);
+  }
+  document.getElementById("sourceGrid").classList.toggle("single-source", whole);
+  document.getElementById("scoreBox").classList.toggle("song-notes", whole);
+}
+
+function showWholeProgram(m) {
+  const program = m.whole_program;
+  const ctx = m.context_info || {};
+  const metrics = m.metrics || {};
+  const details = document.createElement("dl");
+  details.className = "song-details";
+  const rows = [
+    ["曲目", [m.song_identity?.title, m.song_identity?.artist].filter(Boolean).join(" · ") || "未识别"],
+    ["输入", (ctx.has_audio ? "完整伴奏 · " : "") + ctx.tracks + " 路器乐轨迹 · " + ctx.frames?.toLocaleString("zh-CN") + " 帧"],
+    ["空间", ctx.blocks + " 块灯膜 · 4,459 颗 RGBW 灯珠"],
+    ["联动", "灯膜使用器乐，人声与歌词留给 LED"],
+    ["创作", [program.model, "同一对话 " + ctx.turns + " 轮", "编译修正 " + program.repairs + " 次"].join(" · ")],
+  ];
+  if (Number.isFinite(ctx.input_tokens)) rows.push(["末轮输入", ctx.input_tokens.toLocaleString("zh-CN") + " tokens"]);
+  for (const [name, value] of rows) {
+    const key = document.createElement("dt");
+    const text = document.createElement("dd");
+    key.textContent = name;
+    text.textContent = value;
+    details.append(key, text);
+  }
+  document.getElementById("dossierBox").replaceChildren(details);
+  document.getElementById("scoreBox").textContent = program.notes || "本次只提交了整曲源码。";
+  document.getElementById("sectionTabs").replaceChildren();
+  document.getElementById("sectionMeta").textContent = [
+    "GPU 编译通过", "平均覆盖 " + metrics.spatial_coverage_mean_pct + "%",
+    "平均亮度 " + (metrics.whole_ceiling_mean_luma * 100).toFixed(1) + "%",
+    "平均帧间亮度变化 " + (metrics.mean_optical_flux * 100).toFixed(2) + "%",
+  ].join("  ·  ");
+  document.getElementById("membraneCode").textContent = program.source;
+  document.getElementById("screenCode").textContent = "";
+}
+
 function renderManifest(m) {
   currentManifest = m;
   renderLiveControls();
   document.getElementById("studioBody").classList.remove("hidden");
 
+  const whole = m.mode === WHOLE_SONG;
+  manifestLayout(whole);
   const critic = m.critic_report || {};
-  document.getElementById("criticBadge").textContent =
-    `CRITIC ${critic.overall_score ?? "-"}/10 · BPM ${m.acoustic?.bpm ?? "-"} · ${m.acoustic?.sections?.length ?? 0} SECTIONS`;
+  document.getElementById("criticBadge").textContent = whole
+    ? `1 份整曲程序 · ${m.acoustic.sections.length} 个声学参考标记 · BPM ${m.acoustic.bpm}`
+    : `CRITIC ${critic.overall_score ?? "-"}/10 · BPM ${m.acoustic?.bpm ?? "-"} · ${m.acoustic?.sections?.length ?? 0} SECTIONS`;
 
   const video = document.getElementById("previewVideo");
   video.src = m.artifacts.director_preview_url;
@@ -223,26 +311,29 @@ function renderManifest(m) {
       plugins: wsRegions ? [wsRegions] : [],
     });
     wavesurfer.on("ready", () => {
-      if (!wsRegions) return;
+      if (!wsRegions || m !== currentManifest) return;
       for (const s of m.acoustic?.sections || []) {
-        const isUlt = !!s.is_ultimate_climax;
+        const isUlt = !whole && !!s.is_ultimate_climax;
         const reg = wsRegions.addRegion({
           start: s.start_sec,
           end: s.end_sec,
           color: isUlt ? "rgba(255, 1, 114, 0.44)" : (ROLE_COLORS[s.role] || "rgba(255,255,255,0.15)"),
-          content: isUlt
+          content: whole ? undefined : isUlt
             ? `★ CLIMAX DROP (T${s.energy_tier ?? 5})`
             : `${s.role.toUpperCase()} (T${s.energy_tier ?? 3} · B${s.start_bar}-${s.end_bar})`,
           drag: false,
           resize: false,
         });
         reg.on("click", () => {
+          if (m !== currentManifest) return;
           video.currentTime = s.start_sec;
-          showSectionCode(s.section_id);
+          if (!whole) showSectionCode(s.section_id);
         });
       }
     });
   }
+
+  if (whole) return showWholeProgram(m);
 
   // Cultural Dossier
   const d = m.cultural_dossier || {};
