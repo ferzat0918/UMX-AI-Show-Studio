@@ -1,9 +1,9 @@
 const PIPELINE_ORDER = [
   ["acoustic_mir", "1. 四轨声学拆解"],
   ["identify_and_lyrics", "2. 识曲与逐字歌词"],
-  ["web_music_researcher", "3. 联网乐评深挖"],
-  ["master_director", "4. 主创视觉总谱"],
-  ["program_section", "5. 并行分块编代码"],
+  ["web_music_researcher", "3. 检索与音乐研究"],
+  ["master_director", "4. 总导演编排"],
+  ["program_section", "5. 逐段编程"],
   ["compile_and_simulate", "6. GPU 编译仿真"],
   ["aesthetic_critic", "7. 审美质检闭环"],
   ["package_show", "8. 60fps 打包"],
@@ -25,6 +25,19 @@ let activeJobId = null;
 let eventSource = null;
 let wavesurfer = null;
 let currentManifest = null;
+let progressSnapshot = null;
+let disconnected = false;
+const STEP_LABEL = Object.fromEntries(PIPELINE_ORDER.map(([id, label]) => [id, label.slice(3)]));
+const PHASE_LABEL = {
+  waiting: "等待模型响应", processing: "模型处理中", reasoning: "正在推理",
+  generating: "正在生成", validating: "正在校验", interrupted: "本次请求中断",
+};
+
+function jobMeta(job) {
+  if (job.status === "interrupted") return "已中断 · " + (STEP_LABEL[job.current_node] || "未完成");
+  if (job.status === "completed") return "已完成";
+  return [job.status.toUpperCase(), STEP_LABEL[job.current_node]].filter(Boolean).join(" · ");
+}
 
 async function refreshJobs() {
   const res = await fetch("/api/jobs");
@@ -34,10 +47,14 @@ async function refreshJobs() {
   for (const j of data.jobs || []) {
     const el = document.createElement("div");
     el.className = "job-item" + (j.job_id === activeJobId ? " active" : "");
-    el.innerHTML = `
-      <div class="jname">${j.filename || j.job_id}</div>
-      <div class="jmeta">${j.status.toUpperCase()} · ${j.current_node || ""}</div>
-    `;
+    el.dataset.jobId = j.job_id;
+    const name = document.createElement("div");
+    name.className = "jname";
+    name.textContent = j.filename || j.job_id;
+    const meta = document.createElement("div");
+    meta.className = "jmeta";
+    meta.textContent = jobMeta(j);
+    el.append(name, meta);
     el.onclick = () => selectJob(j.job_id);
     list.appendChild(el);
   }
@@ -48,6 +65,9 @@ async function refreshJobs() {
 
 async function selectJob(jobId) {
   activeJobId = jobId;
+  progressSnapshot = null;
+  disconnected = false;
+  document.getElementById("jobProgress").classList.add("hidden");
   currentManifest = null;
   renderLiveControls();
   if (eventSource) { eventSource.close(); eventSource = null; }
@@ -61,17 +81,27 @@ async function selectJob(jobId) {
     document.getElementById("studioBody").classList.add("hidden");
   }
   if (job.status === "queued" || job.status === "running") {
-    eventSource = new EventSource(`/api/jobs/${jobId}/events`);
-    eventSource.onmessage = async (ev) => {
+    const source = new EventSource(`/api/jobs/${jobId}/events`);
+    eventSource = source;
+    source.onerror = () => {
+      if (eventSource !== source) return;
+      disconnected = true;
+      renderProgress();
+    };
+    source.onmessage = async (ev) => {
+      if (eventSource !== source || activeJobId !== jobId) return;
+      disconnected = false;
       const upd = JSON.parse(ev.data);
       renderJobStatus(upd);
       if (upd.status === "completed") {
-        eventSource.close();
+        source.close();
+        eventSource = null;
         const full = await (await fetch(`/api/jobs/${jobId}`)).json();
         if (jobId === activeJobId && full.manifest) renderManifest(full.manifest);
         refreshJobs();
-      } else if (upd.status === "failed") {
-        eventSource.close();
+      } else if (upd.status !== "running" && upd.status !== "queued") {
+        source.close();
+        eventSource = null;
         refreshJobs();
       }
     };
@@ -79,21 +109,92 @@ async function selectJob(jobId) {
   refreshJobs();
 }
 
+function renderProgress() {
+  if (!progressSnapshot) return;
+  const { job, received } = progressSnapshot;
+  const progress = job.progress;
+  const now = (job.server_time || received / 1000) + (Date.now() - received) / 1000;
+  const elapsed = start => Math.max(0, Math.floor(now - start));
+  const calls = Object.values(progress?.calls || {});
+  const node = job.current_node;
+  const title = STEP_LABEL[node] || "等待编排";
+  const label = node === "program_section" && progress?.sections_total
+    ? `${title} · 本轮完成 ${progress.sections_done} / ${progress.sections_total} 段`
+    : node === "web_music_researcher" ? (calls.length ? "AI 整理曲风与情绪分析" : "检索歌曲资料") : title;
+  const heading = document.getElementById("progressTitle");
+  if (heading.textContent !== label) heading.textContent = label;
+  const timing = [];
+  if (progress) timing.push(`本步 ${fmtMMSS(elapsed(progress.started_at))}`);
+  if (job.created_at) timing.push(`总用时 ${fmtMMSS(elapsed(Date.parse(job.created_at) / 1000))}`);
+  timing.push(`本步重试 ${progress?.retries || 0} 次`);
+  document.getElementById("progressTiming").textContent = timing.join("  ·  ");
+
+  const list = document.getElementById("modelCalls");
+  const rows = calls.map(call => {
+    const row = document.createElement("div");
+    row.className = "model-call";
+    const model = document.createElement("span");
+    model.className = "call-model";
+    model.textContent = [call.section_id, call.model, call.effort].filter(Boolean).join(" · ");
+    const phase = document.createElement("span");
+    phase.className = "call-phase";
+    phase.textContent = PHASE_LABEL[call.phase] || "模型处理中";
+    const info = document.createElement("span");
+    const age = call.last_event_at ? elapsed(call.last_event_at) : null;
+    const time = fmtMMSS(elapsed(call.started_at));
+    const details = [
+      `第 ${call.attempt} 次请求`,
+      call.deadline_sec ? `${time} / ${fmtMMSS(call.deadline_sec)}` : time,
+    ];
+    if (call.output_chars) details.push(`已接收 ${call.output_chars.toLocaleString("zh-CN")} 字符`);
+    else if (call.events) details.push(`已接收 ${call.events} 个事件`);
+    if (age !== null) details.push(age <= 2 ? "刚收到数据" : `${fmtMMSS(age)} 前收到数据`);
+    info.textContent = details.join(" · ");
+    row.append(model, phase, info);
+    if (call.reason) {
+      const message = document.createElement("span");
+      message.className = "retry-reason";
+      message.textContent = (call.phase === "interrupted" ? "本次" : "上次") + call.reason;
+      row.appendChild(message);
+    }
+    return row;
+  });
+  list.replaceChildren(...rows);
+  document.getElementById("progressNotice").textContent = disconnected
+    ? "进度连接已断开，正在重连。以上为最近一次收到的状态。" : "";
+}
+
+setInterval(() => { if (progressSnapshot && !disconnected) renderProgress(); }, 1000);
+
 function renderJobStatus(job) {
   document.getElementById("pipelineBanner").classList.remove("hidden");
   document.getElementById("jobTitle").textContent = `${job.filename || job.job_id}  (${job.job_id})`;
   const badge = document.getElementById("jobBadge");
-  badge.textContent = (job.status || "IDLE").toUpperCase();
-  badge.className = "badge " + (job.status === "completed" ? "green" : job.status === "failed" ? "danger" : "purple");
+  const running = ["queued", "running"].includes(job.status);
+  badge.textContent = job.status === "interrupted" ? "已中断" : (job.status || "IDLE").toUpperCase();
+  badge.className = "badge " + (job.status === "completed" ? "green" : running ? "purple" : "danger");
 
+  for (const item of document.querySelectorAll(".job-item")) {
+    if (item.dataset.jobId === job.job_id) item.querySelector(".jmeta").textContent = jobMeta(job);
+  }
   const doneSet = new Set(job.completed_nodes || []);
   const stepsEl = document.getElementById("pipelineSteps");
   stepsEl.innerHTML = PIPELINE_ORDER.map(([id, label]) => {
-    const cls = doneSet.has(id) ? "done" : (job.current_node === id ? "active" : "");
+    const cls = running && job.current_node === id ? "active" : (doneSet.has(id) ? "done" : "");
     return `<span class="step-pill ${cls}">${label}</span>`;
   }).join("");
 
-  document.getElementById("jobLogs").textContent = (job.logs || []).join("\n");
+  document.getElementById("jobProgress").classList.toggle("hidden", !running);
+  progressSnapshot = running ? { job, received: Date.now() } : null;
+  renderProgress();
+  const logs = document.getElementById("jobLogs");
+  const text = (job.logs || []).join("\n");
+  if (logs.textContent !== text) {
+    const follow = logs.dataset.jobId !== job.job_id || logs.scrollHeight - logs.scrollTop <= logs.clientHeight + 12;
+    logs.dataset.jobId = job.job_id;
+    logs.textContent = text;
+    if (follow) logs.scrollTop = logs.scrollHeight;
+  }
 }
 
 function renderManifest(m) {

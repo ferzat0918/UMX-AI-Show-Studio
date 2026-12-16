@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UMX AI SHOW STUDIO // 生成式演出编程工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261216_xs1" />
+  <link rel="stylesheet" href="/styles.css?v=20261216_stream1" />
   <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
   <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
 </head>
@@ -39,6 +39,14 @@
           <span id="jobBadge" class="badge">IDLE</span>
         </div>
         <div id="pipelineSteps" class="pipeline-steps"></div>
+        <section id="jobProgress" class="job-progress hidden" aria-label="实时编排进度">
+          <div class="progress-heading">
+            <strong id="progressTitle" role="status"></strong>
+            <span id="progressTiming"></span>
+          </div>
+          <div id="modelCalls"></div>
+          <div id="progressNotice" role="status"></div>
+        </section>
         <pre id="jobLogs" class="log-box"></pre>
       </div>
 
@@ -148,6 +156,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261216_xs1"></script>
+  <script src="/app.js?v=20261216_stream1"></script>
 </body>
 </html>

@@ -243,3 +243,30 @@ body {
   #liveTimeReadout { width: 100%; margin-left: 0; }
   .live-btn-row button { min-height: 40px; flex: 1 0 auto; }
 }
+
+/* Running program and the three concurrent section writers. */
+.workspace { min-width: 0; }
+#jobTitle, .job-item .jmeta, .log-box { overflow-wrap: anywhere; }
+.job-progress {
+  border-left: 3px solid #9961ff;
+  background: #15111e;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #c8c5d3;
+  font-variant-numeric: tabular-nums;
+}
+.progress-heading, .model-call { display: flex; align-items: baseline; gap: 4px 16px; flex-wrap: wrap; }
+.progress-heading { justify-content: space-between; }
+#progressTitle { font-size: 14px; color: var(--text); }
+.model-call { padding-top: 8px; margin-top: 8px; border-top: 1px solid #30273e; overflow-wrap: anywhere; }
+.call-model { color: #eee9fb; }
+.call-phase { color: var(--green); }
+.retry-reason, #progressNotice { color: #ffca86; }
+#progressNotice:not(:empty) { margin-top: 6px; }
+@media (max-width: 600px) {
+  .job-progress { padding: 10px; }
+  .progress-heading, .model-call { gap: 4px 10px; }
+  .model-call span:nth-child(3) { flex-basis: 100%; }
+}
