@@ -1,17 +1,23 @@
-"""Robust structured-output helper with Responses API, reasoning effort, native audio input & fallback."""
+"""Stream validated model results to the graph without exposing any partial content."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import threading
+import time
+from collections.abc import Callable
 from typing import Any, TypeVar
 
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
-from openai import OpenAI
-from pydantic import BaseModel
+try:
+    import httpx2 as httpx  # Transport used by the Studio OpenAI 3.x SDK.
+except ImportError:
+    import httpx
+from langgraph.config import get_stream_writer
+from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI, Timeout
+from pydantic import BaseModel, ValidationError
 
 from .config import (
     ENABLE_NATIVE_AUDIO_CONTEXT,
@@ -19,12 +25,12 @@ from .config import (
     LITELLM_BASE_URL,
     REASONING_EFFORT,
 )
+from .model_stream import InvalidOutput, StreamInterrupted, read_chat, read_responses
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-
-# Cap parallel Send LLM calls so upstream OAuth/Codex routes never hit burst overload
 _LLM_SEMAPHORE = threading.Semaphore(3)
+_TOOL = "submit_structured_output"
 
 
 def _extract_json_object(text: str) -> str:
@@ -32,199 +38,170 @@ def _extract_json_object(text: str) -> str:
     m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, re.DOTALL)
     if m:
         return m.group(1)
-    start = s.find("{")
-    end = s.rfind("}")
-    if start >= 0 and end > start:
-        return s[start : end + 1]
-    return s
+    start, end = s.find("{"), s.rfind("}")
+    return s[start:end + 1] if 0 <= start < end else s
 
 
 def _is_responses_model(model_name: str) -> bool:
-    name = (model_name or "").strip().lower()
+    name = model_name.strip().lower()
     return name.startswith("gpt-") or name in ("umx-codex", "umx-auto")
 
 
 def _supports_native_audio(model_name: str) -> bool:
-    return ENABLE_NATIVE_AUDIO_CONTEXT and ("6.3-astra" in (model_name or "").lower())
+    return ENABLE_NATIVE_AUDIO_CONTEXT and "6.3-astra" in model_name.lower()
 
 
-def _invoke_responses_once(
-    model_name: str,
-    schema: type[T],
-    system_prompt: str,
-    user_content: str,
-    timeout: int,
-    reasoning_effort: str | None = REASONING_EFFORT,
-    audio_attachments: list[dict[str, str]] | None = None,
-) -> T:
-    client = OpenAI(
-        base_url=LITELLM_BASE_URL,
-        api_key=LITELLM_API_KEY,
-        timeout=timeout,
-        max_retries=2,
-    )
+class _Progress:
+    """Send only counters and an observed phase. Never send audio, prompts or model text."""
 
-    user_content_items: list[dict[str, Any]] = []
-    if audio_attachments and _supports_native_audio(model_name):
-        for att in audio_attachments:
-            label = att.get("label", "SOURCE AUDIO")
-            data_url = att.get("data_url", "")
-            if not data_url:
-                continue
-            user_content_items.append(
-                {"type": "input_text", "text": f"[ATTACHED SOURCE AUDIO — {label}]"}
-            )
-            user_content_items.append(
-                {"type": "input_audio", "audio_url": data_url}
-            )
-    user_content_items.append({"type": "input_text", "text": user_content})
-
-    reasoning_cfg = {"effort": reasoning_effort} if reasoning_effort else None
-    tool_name = "submit_structured_output"
-
-    # Attempt 1: Native Responses API function calling (retaining audio + reasoning)
-    try:
-        kwargs: dict[str, Any] = {
-            "model": model_name,
-            "input": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content_items},
-            ],
-            "tools": [
-                {
-                    "type": "function",
-                    "name": tool_name,
-                    "description": f"Return validated {schema.__name__}",
-                    "parameters": schema.model_json_schema(),
-                }
-            ],
-            "tool_choice": {"type": "function", "name": tool_name},
+    def __init__(self, section_id: str, timeout: float, deadline: float | None):
+        try:
+            self.write: Callable = get_stream_writer()
+        except RuntimeError:  # Unit tests and standalone node calls outside LangGraph.
+            self.write = lambda _: None
+        self.data = {
+            "type": "model", "section_id": section_id, "attempt": 0,
+            "idle_timeout_sec": timeout, "deadline_sec": deadline,
         }
-        if reasoning_cfg:
-            kwargs["reasoning"] = reasoning_cfg
-        resp = client.responses.create(**kwargs)
-        for item in getattr(resp, "output", None) or []:
-            if getattr(item, "type", None) == "function_call":
-                args = getattr(item, "arguments", "")
-                if isinstance(args, str) and args.strip():
-                    return schema.model_validate_json(args)
-                if isinstance(args, dict):
-                    return schema.model_validate(args)
-        # Some responses may emit raw JSON text directly
-        raw_text = getattr(resp, "output_text", "") or ""
-        if raw_text.strip():
-            return schema.model_validate_json(_extract_json_object(raw_text))
-        raise ValueError("Responses API returned no function_call or JSON text output")
-    except Exception as e:
-        logger.warning(
-            "Responses API function_calling failed on %s (%s), falling back to explicit JSON mode",
-            model_name,
-            str(e)[:220],
+
+    def start(self, model: str, mode: str, effort: str | None, reason: str) -> None:
+        self.data.update(
+            model=model, mode=mode, effort=effort, phase="waiting", reason=reason,
+            attempt=self.data["attempt"] + 1, started_at=time.time(),
+            events=0, output_chars=0, last_event_at=None,
         )
+        self.send()
 
-    # Attempt 2: Responses API explicit JSON Schema output (still retaining audio + reasoning)
-    schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-    json_sys = (
-        system_prompt
-        + "\n\nCRITICAL OUTPUT FORMAT: Reply with ONLY a single raw JSON object "
-        "(no markdown prose outside the JSON) strictly conforming to this JSON Schema:\n"
-        + schema_json
-    )
-    kwargs2: dict[str, Any] = {
-        "model": model_name,
-        "input": [
-            {"role": "system", "content": json_sys},
-            {"role": "user", "content": user_content_items},
-        ],
-    }
-    if reasoning_cfg:
-        kwargs2["reasoning"] = reasoning_cfg
-    resp2 = client.responses.create(**kwargs2)
-    raw_text2 = getattr(resp2, "output_text", "") or ""
-    extracted = _extract_json_object(raw_text2)
-    return schema.model_validate_json(extracted)
+    def send(self) -> None:
+        self.last_sent = time.monotonic()
+        self.write(self.data.copy())
+
+    def tick(self, phase: str, added: int) -> None:
+        old = self.data["phase"]
+        if phase == "processing" and old in ("reasoning", "generating"):
+            phase = old
+        self.data.update(
+            events=self.data["events"] + 1, last_event_at=time.time(),
+            output_chars=self.data["output_chars"] + added, phase=phase,
+        )
+        if phase != old or time.monotonic() - self.last_sent >= 1:
+            self.send()
+
+    def finish(self, phase: str, reason: str = "") -> None:
+        self.data.update(phase=phase, reason=reason)
+        self.send()
 
 
-def _invoke_chat_once(
-    model_name: str,
-    schema: type[T],
-    system_prompt: str,
-    user_content: str,
-    temperature: float,
-    timeout: int,
+def _request(
+    model: str, schema: type[T], mode: str, system_prompt: str, user_content: str,
+    temperature: float, effort: str | None, audio: list[dict[str, str]] | None,
+) -> dict:
+    responses = _is_responses_model(model)
+    params: dict[str, Any] = {"model": model, "stream": True}
+    spec = schema.model_json_schema()
+    if mode == "tool":
+        tool = {"name": _TOOL, "description": f"Return validated {schema.__name__}", "parameters": spec}
+        if responses:
+            params["tools"] = [{"type": "function", **tool}]
+            params["tool_choice"] = {"type": "function", "name": _TOOL}
+        else:
+            params["tools"] = [{"type": "function", "function": tool}]
+            params["tool_choice"] = {"type": "function", "function": {"name": _TOOL}}
+    else:
+        system_prompt += (
+            "\n\nReply with ONLY one raw JSON object (no markdown), strictly following this JSON Schema:\n"
+            + json.dumps(spec, ensure_ascii=False)
+        )
+    content: Any = user_content
+    if responses:
+        content = []
+        if _supports_native_audio(model):
+            for attachment in audio or []:
+                if url := attachment.get("data_url"):
+                    label = attachment.get("label", "SOURCE AUDIO")
+                    content.append({"type": "input_text", "text": f"[ATTACHED SOURCE AUDIO — {label}]"})
+                    content.append({"type": "input_audio", "audio_url": url})
+        content.append({"type": "input_text", "text": user_content})
+        if effort:
+            params["reasoning"] = {"effort": effort}
+    else:
+        params["temperature"] = temperature
+    params["input" if responses else "messages"] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": content},
+    ]
+    return params
+
+
+async def _receive(client: AsyncOpenAI, params: dict, progress: _Progress, deadline: float | None):
+    # httpx resets its read timeout on each network read. An independent
+    # monotonic deadline also cancels a stuck director that only sends pings.
+    responses = "input" in params
+    endpoint = client.responses if responses else client.chat.completions
+    reader = read_responses if responses else read_chat
+    async with asyncio.timeout(deadline):
+        async with await endpoint.create(**params) as stream:
+            return await reader(stream, progress.tick)
+
+
+def _failure(exc: Exception) -> tuple[str, str]:
+    """Return a safe UI message and the *only* appropriate fallback."""
+    if isinstance(exc, (TimeoutError, APITimeoutError, httpx.TimeoutException)):
+        return ("达到单次请求时限" if isinstance(exc, TimeoutError) else "等待模型数据超时", "next")
+    if isinstance(exc, (ValidationError, InvalidOutput)):
+        return "返回格式未通过校验", "json"
+    if isinstance(exc, APIStatusError):
+        code = exc.status_code
+        action = "json" if code in (400, 422) else "retry" if code in (408, 429) or code >= 500 else "next"
+        return f"网关 HTTP {code}", action
+    if isinstance(exc, (APIConnectionError, httpx.TransportError, StreamInterrupted)):
+        return "连接中断或响应未完成", "retry"
+    return "模型接口返回错误", "next"
+
+
+async def _invoke_streaming(
+    model_name: str, schema: type[T], system_prompt: str, user_content: str, temperature: float,
+    timeout: float, fallback_model: str, reasoning_effort: str | None,
+    audio_attachments: list[dict[str, str]] | None, deadline: float | None, progress: _Progress,
 ) -> T:
-    base_llm = ChatOpenAI(
-        model=model_name,
-        base_url=LITELLM_BASE_URL,
-        api_key=LITELLM_API_KEY,
-        temperature=temperature,
-        timeout=timeout,
-        max_retries=2,
-    )
-
-    # Attempt 1: Native function_calling
-    try:
-        fc_llm = base_llm.with_structured_output(schema, method="function_calling")
-        res = fc_llm.invoke([
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=user_content),
-        ])
-        if isinstance(res, schema):
-            return res
-        if isinstance(res, dict):
-            return schema.model_validate(res)
-    except Exception as e:
-        logger.warning(
-            "Chat function_calling failed on %s (%s), falling back to explicit JSON mode",
-            model_name,
-            str(e)[:180],
-        )
-
-    # Attempt 2: Explicit JSON Schema prompt + extraction
-    schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-    json_sys = (
-        system_prompt
-        + "\n\nCRITICAL OUTPUT FORMAT: Reply with ONLY a single raw JSON object "
-        "(no markdown prose outside the JSON) strictly conforming to this JSON Schema:\n"
-        + schema_json
-    )
-    raw = base_llm.invoke([
-        SystemMessage(content=json_sys),
-        HumanMessage(content=user_content),
-    ])
-    raw_text = raw.content if isinstance(raw.content, str) else json.dumps(raw.content, ensure_ascii=False)
-    extracted = _extract_json_object(raw_text)
-    return schema.model_validate_json(extracted)
-
-
-def _dispatch_model_call(
-    model_name: str,
-    schema: type[T],
-    system_prompt: str,
-    user_content: str,
-    temperature: float,
-    timeout: int,
-    reasoning_effort: str | None,
-    audio_attachments: list[dict[str, str]] | None,
-) -> T:
-    if _is_responses_model(model_name):
-        return _invoke_responses_once(
-            model_name=model_name,
-            schema=schema,
-            system_prompt=system_prompt,
-            user_content=user_content,
-            timeout=timeout,
-            reasoning_effort=reasoning_effort,
-            audio_attachments=audio_attachments,
-        )
-    return _invoke_chat_once(
-        model_name=model_name,
-        schema=schema,
-        system_prompt=system_prompt,
-        user_content=user_content,
-        temperature=temperature,
-        timeout=timeout,
-    )
+    models = dict.fromkeys(m for m in (model_name, fallback_model, "umx-agent-chat") if m)
+    reason = ""
+    # No opaque SDK replays. One retry for an interrupted connection. Only a
+    # schema/tool error warrants switching formats. Don't replay a timed-out score.
+    async with AsyncOpenAI(
+        base_url=LITELLM_BASE_URL, api_key=LITELLM_API_KEY, max_retries=0,
+        timeout=Timeout(timeout, connect=min(timeout, 20), write=min(timeout, 90)),
+    ) as client:
+        for model in models:
+            mode, retried = "tool", False
+            effort = reasoning_effort if _is_responses_model(model) else None
+            while True:
+                params = _request(
+                    model, schema, mode, system_prompt, user_content, temperature, effort,
+                    audio_attachments if model == model_name else None,
+                )
+                progress.start(model, mode, effort, reason)
+                try:
+                    result = await _receive(client, params, progress, deadline)
+                    if isinstance(result, dict):
+                        value = schema.model_validate(result)
+                    else:
+                        value = schema.model_validate_json(_extract_json_object(result))
+                    progress.finish("done")
+                    return value
+                except (APIError, httpx.HTTPError, TimeoutError, StreamInterrupted,
+                        ValidationError, InvalidOutput) as exc:
+                    reason, action = _failure(exc)
+                    logger.warning("Model %s %s attempt %d: %s", model, mode, progress.data["attempt"], reason)
+                    progress.finish("interrupted", reason)
+                    if action == "json" and mode == "tool":
+                        mode = "json"
+                    elif action == "retry" and not retried:
+                        retried = True
+                        await asyncio.sleep(2)
+                    else:
+                        break
+    raise RuntimeError(f"所有模型均未生成完整的 {schema.__name__}，最后一次失败原因是{reason}")
 
 
 def invoke_structured(
@@ -233,50 +210,18 @@ def invoke_structured(
     system_prompt: str,
     user_content: str,
     temperature: float = 0.3,
-    timeout: int = 360,
+    timeout: float = 360,
     fallback_model: str = "gpt-6.2-astra",
     reasoning_effort: str | None = REASONING_EFFORT,
     audio_attachments: list[dict[str, str]] | None = None,
+    *,
+    section_id: str = "",
+    deadline: float | None = None,
 ) -> T:
-    """Invoke LiteLLM under a 3-slot semaphore with Responses API audio+reasoning & safe text-only fallbacks."""
+    """Synchronous graph node entry. Time spent queued is not part of an API attempt."""
     with _LLM_SEMAPHORE:
-        try:
-            return _dispatch_model_call(
-                model_name=model_name,
-                schema=schema,
-                system_prompt=system_prompt,
-                user_content=user_content,
-                temperature=temperature,
-                timeout=timeout,
-                reasoning_effort=reasoning_effort,
-                audio_attachments=audio_attachments,
-            )
-        except Exception as primary_err:
-            fallbacks: list[str] = []
-            if fallback_model and fallback_model != model_name:
-                fallbacks.append(fallback_model)
-            if "umx-agent-chat" != model_name and "umx-agent-chat" not in fallbacks:
-                fallbacks.append("umx-agent-chat")
-
-            last_err: Exception = primary_err
-            for fb in fallbacks:
-                logger.warning(
-                    "Model %s failed (%s); retrying with text-only fallback %s",
-                    model_name,
-                    str(last_err)[:220],
-                    fb,
-                )
-                try:
-                    return _dispatch_model_call(
-                        model_name=fb,
-                        schema=schema,
-                        system_prompt=system_prompt,
-                        user_content=user_content,
-                        temperature=temperature,
-                        timeout=timeout,
-                        reasoning_effort=reasoning_effort if _is_responses_model(fb) else None,
-                        audio_attachments=None,
-                    )
-                except Exception as fb_err:
-                    last_err = fb_err
-            raise last_err
+        progress = _Progress(section_id, timeout, deadline)
+        return asyncio.run(_invoke_streaming(
+            model_name, schema, system_prompt, user_content, temperature, timeout, fallback_model,
+            reasoning_effort, audio_attachments, deadline, progress,
+        ))

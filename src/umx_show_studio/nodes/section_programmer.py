@@ -111,6 +111,7 @@ def program_section_node(payload: dict[str, Any]) -> dict[str, Any]:
         user_content=json.dumps(user_req, ensure_ascii=False, indent=2),
         temperature=0.30 if not prev_error else 0.15,
         timeout=420,
+        section_id=sid,
         audio_attachments=audio_attachments,
     )
     prog.section_id = sid

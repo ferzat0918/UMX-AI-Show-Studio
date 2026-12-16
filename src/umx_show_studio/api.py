@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -10,9 +11,11 @@ import math
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,12 +27,20 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import CONTEXT_DIR, JOBS_DIR, LIVE_AGENT_URL, STUDIO_LAN_URL, WEB_DIR
 from .graph import build_show_studio_graph
+from .job_progress import apply_event, begin_step
 from .renderer import render_ceiling_show
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("umx_show_studio.api")
 
-app = FastAPI(title="UMX AI Show Studio", version="0.1.0")
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # The single Studio worker resumes only jobs explicitly marked during maintenance.
+    _resume_marked_jobs()
+    yield
+
+
+app = FastAPI(title="UMX AI Show Studio", version="0.1.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -62,7 +73,9 @@ def _now_iso() -> str:
 def _save_job_status(job_id: str, record: dict[str, Any]) -> None:
     p = JOBS_DIR / job_id / "job_status.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
 
 
 def _load_existing_jobs() -> None:
@@ -75,6 +88,10 @@ def _load_existing_jobs() -> None:
         if sp.exists():
             try:
                 rec = json.loads(sp.read_text(encoding="utf-8"))
+                if rec.get("status") in ("queued", "running") and not rec.get("resume_on_start"):
+                    # A record loaded from an old process has no worker assigned.
+                    rec["status"] = "interrupted"
+                    rec.pop("progress", None)
                 _JOBS[d.name] = rec
             except Exception:
                 pass
@@ -83,62 +100,76 @@ def _load_existing_jobs() -> None:
 _load_existing_jobs()
 
 
-def _run_job_thread(job_id: str, audio_path: Path, job_dir: Path) -> None:
-    def _update(patch: dict[str, Any]) -> None:
+def _resume_marked_jobs() -> None:
+    for job_id, rec in list(_JOBS.items()):
+        if rec.get("status") != "running" or rec.pop("resume_on_start", None) is not True:
+            continue
+        if rec.get("job_id") != job_id or not re.fullmatch(r"show_\d{8}_\d{6}_[a-f0-9]{6}", job_id):
+            continue
+        _save_job_status(job_id, rec)
+        threading.Thread(target=_run_job_thread, args=(job_id, None, JOBS_DIR / job_id), daemon=True).start()
+
+
+def _run_job_thread(job_id: str, audio_path: Path | None, job_dir: Path) -> None:
+    config = {"configurable": {"thread_id": job_id}}
+    try:
+        if audio_path is None:
+            snapshot = _GRAPH.get_state(config)
+            state = snapshot.values
+            if (not snapshot.next or state.get("job_id") != job_id or
+                    state.get("output_dir") != str(job_dir) or not Path(state["audio_path"]).is_file()):
+                raise ValueError("检查点与当前工程不匹配，已停止恢复")
+            initial = None  # LangGraph resumes pending work and reuses successful sibling writes.
+            first_node = snapshot.next[0]
+        else:
+            initial = {
+                "job_id": job_id, "audio_path": str(audio_path), "output_dir": str(job_dir),
+                "logs": [f"[Studio] Started LangGraph show programming job {job_id}"],
+            }
+            first_node = "acoustic_mir"
+
         with _JOBS_LOCK:
             rec = _JOBS[job_id]
-            rec.update(patch)
-            rec["updated_at"] = _now_iso()
+            rec.update(status="running", updated_at=_now_iso())
+            rec.pop("progress", None)
+            if initial is None:
+                rec["batch_size"] = len(state.get("sections_to_reprogram") or [])
+                rec["logs"].append(f"[Studio] 从检查点继续 · {first_node}")
+            begin_step(rec, first_node)
             _save_job_status(job_id, rec)
 
-    try:
-        _update({"status": "running", "current_node": "acoustic_mir"})
-        init_state = {
-            "job_id": job_id,
-            "audio_path": str(audio_path),
-            "output_dir": str(job_dir),
-            "logs": [f"[Studio] Started LangGraph show programming job {job_id}"],
-        }
-        config = {"configurable": {"thread_id": job_id}}
-
-        for event in _GRAPH.stream(init_state, config=config, stream_mode="updates"):
-            for node_name, node_out in event.items():
-                logs_delta = (node_out or {}).get("logs") or []
-                with _JOBS_LOCK:
-                    rec = _JOBS[job_id]
-                    rec["current_node"] = node_name
-                    rec.setdefault("completed_nodes", [])
-                    if node_name not in rec["completed_nodes"]:
-                        rec["completed_nodes"].append(node_name)
-                    rec.setdefault("logs", []).extend(logs_delta)
-                    if "song_identity" in (node_out or {}):
-                        rec["song_identity"] = node_out["song_identity"]
-                    if "cultural_dossier" in (node_out or {}):
-                        rec["cultural_dossier"] = node_out["cultural_dossier"]
-                    if "acoustic" in (node_out or {}):
-                        ac = node_out["acoustic"]
-                        rec["acoustic_brief"] = {
-                            "bpm": ac.get("bpm"),
-                            "duration_sec": ac.get("duration_sec"),
-                            "section_count": len(ac.get("sections", [])),
-                        }
-                    if "critic_report" in (node_out or {}):
-                        rec["critic_score"] = node_out["critic_report"].get("overall_score")
-                    if "package_manifest" in (node_out or {}):
-                        rec["artifacts"] = node_out["package_manifest"].get("artifacts")
+        last_save = time.monotonic()
+        for mode, event in _GRAPH.stream(
+            initial, config=config, stream_mode=["tasks", "updates", "custom"], durability="sync",
+        ):
+            with _JOBS_LOCK:
+                milestone = apply_event(rec, mode, event)
+                if milestone or mode == "custom":
                     rec["updated_at"] = _now_iso()
-                    _save_job_status(job_id, rec)
+                    if milestone or time.monotonic() - last_save >= 15:
+                        _save_job_status(job_id, rec)
+                        last_save = time.monotonic()
 
-        _update({"status": "completed", "current_node": "done"})
+        with _JOBS_LOCK:
+            rec.pop("progress", None)
+            rec.update(status="completed", current_node="done", updated_at=_now_iso())
+            _save_job_status(job_id, rec)
     except Exception as e:
         logger.exception("Job %s failed", job_id)
         with _JOBS_LOCK:
             rec = _JOBS[job_id]
-            rec["status"] = "failed"
-            rec["error"] = str(e)
+            rec.pop("progress", None)
+            rec.update(status="failed", error=str(e), updated_at=_now_iso())
             rec.setdefault("logs", []).append(f"[ERROR] {e}")
-            rec["updated_at"] = _now_iso()
             _save_job_status(job_id, rec)
+
+
+def _job_snapshot(job_id: str) -> dict[str, Any]:
+    with _JOBS_LOCK:
+        rec = copy.deepcopy(_JOBS.get(job_id) or {})
+    if rec:
+        rec["server_time"] = time.time()
+    return rec
 
 
 @app.get("/health")
@@ -165,7 +196,7 @@ def get_topology_preview() -> FileResponse:
 @app.get("/api/jobs")
 def list_jobs() -> dict[str, Any]:
     with _JOBS_LOCK:
-        items = sorted(_JOBS.values(), key=lambda x: x.get("created_at", ""), reverse=True)
+        items = sorted(copy.deepcopy(list(_JOBS.values())), key=lambda x: x.get("created_at", ""), reverse=True)
     return {"jobs": items}
 
 
@@ -201,13 +232,12 @@ async def create_job(file: UploadFile = File(...)) -> dict[str, Any]:
 
     t = threading.Thread(target=_run_job_thread, args=(job_id, audio_path, job_dir), daemon=True)
     t.start()
-    return record
+    return _job_snapshot(job_id)
 
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str) -> dict[str, Any]:
-    with _JOBS_LOCK:
-        rec = dict(_JOBS.get(job_id) or {})
+    rec = _job_snapshot(job_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Job not found")
     manifest_path = JOBS_DIR / job_id / "output" / "show_manifest.json"
@@ -222,19 +252,21 @@ async def stream_job_events(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
 
     async def event_gen():
-        last_sent = ""
+        last_version = None
+        last_sent = 0.0
         while True:
-            with _JOBS_LOCK:
-                rec = dict(_JOBS.get(job_id) or {})
-            payload = json.dumps(rec, ensure_ascii=False)
-            if payload != last_sent:
-                last_sent = payload
-                yield f"data: {payload}\n\n"
-            if rec.get("status") in ("completed", "failed"):
+            rec = _job_snapshot(job_id)
+            version = (rec.get("status"), rec.get("updated_at"))
+            # Keep idle event streams open without sending the full job on every poll.
+            if version != last_version or time.monotonic() - last_sent >= 12:
+                last_version, last_sent = version, time.monotonic()
+                yield f"data: {json.dumps(rec, ensure_ascii=False)}\n\n"
+            if rec.get("status") not in ("queued", "running"):
                 break
             await asyncio.sleep(0.8)
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return StreamingResponse(event_gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # --- Live Showroom Master PC Agent Proxy (Scheme A: 192.168.1.35:8096) ---

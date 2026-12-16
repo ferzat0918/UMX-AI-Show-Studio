@@ -112,7 +112,8 @@ def master_director_node(state: ShowProjectState) -> dict[str, Any]:
         system_prompt=MEMBRANE_RULE + sys_prompt,
         user_content=json.dumps(user_payload, ensure_ascii=False, indent=2),
         temperature=0.35,
-        timeout=420,
+        timeout=1800,
+        deadline=1800,
         audio_attachments=audio_attachments,
     )
 
