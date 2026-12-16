@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from umx_show_studio.model_stream import InvalidOutput, StreamInterrupted, read_chat, read_responses
+from umx_show_studio.model_stream import InvalidOutput, StreamInterrupted, read_chat, read_program, read_responses
 from umx_show_studio.job_progress import apply_event, begin_step
 
 HAS_SDK = all(importlib.util.find_spec(name) for name in ("langgraph", "openai", "pydantic"))
@@ -45,6 +45,51 @@ async def events(*items):
 
 
 class DecoderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lookups_preserve_ids_order_and_only_completed_opaque_items(self):
+        first = {"type": "function_call", "call_id": "call_a", "name": "lookup_music", "arguments": ""}
+        second = {**first, "call_id": "call_b", "arguments": '{"view":"bars"}'}
+        reason = {"type": "reasoning", "id": "rs_test", "encrypted_content": "KEEP", "summary": []}
+        stream = [
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {**reason, "encrypted_content": "PARTIAL"}},
+            {"type": "response.output_item.done", "output_index": 0, "item": reason},
+            {"type": "response.output_item.added", "output_index": 1, "item": first},
+            argument('{"view":'),
+            {"type": "response.output_item.done", "output_index": 2, "item": second},
+            argument('"frames"}'),
+        ]
+        updates = []
+        result = await read_program(events(*stream, completed()), lambda *args: updates.append(args),
+                                    tool_name="lookup_music")
+        self.assertEqual(result.items, [reason, {**first, "arguments": '{"view":"frames"}'}, second])
+        self.assertEqual(result.calls, result.items[1:])
+        self.assertEqual(result.text, "")
+        self.assertNotRegex(str(updates), "KEEP|PARTIAL|frames|bars|call_a")
+        self.assertIn(("lookup", 0), updates)
+
+    async def test_incomplete_unknown_or_ambiguous_lookup_is_never_executed(self):
+        tool = {"type": "function_call", "name": "lookup_music", "call_id": "call_1", "arguments": "{}"}
+        done = {"type": "response.output_item.done", "item": tool}
+        incomplete = {"type": "response.incomplete", "response": {"status": "incomplete",
+                      "incomplete_details": {"reason": "max_output_tokens"}}}
+        cases = [[done], [done, incomplete], [completed([tool, tool])],
+                 [completed([{**tool, "call_id": ""}])], [completed([{**tool, "name": "other"}])],
+                 [completed([{**tool, "status": "incomplete"}])]]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises((InvalidOutput, StreamInterrupted)):
+                await read_program(events(*case), lambda *_: None, tool_name="lookup_music")
+        with self.assertRaises(InvalidOutput):
+            await read_program(events(done, completed()), lambda *_: None)
+
+    async def test_terminal_output_and_done_do_not_duplicate_code_or_lookups(self):
+        tool = {"type": "function_call", "name": "lookup_music", "call_id": "call_1", "arguments": "{}"}
+        message = {"type": "message", "phase": "final_answer", "content": [{"type": "output_text", "text": "OK"}]}
+        for item in (tool, message):
+            result = await read_program(events({"type": "response.output_item.done", "output_index": 1, "item": item},
+                                               completed([item])), lambda *_: None, tool_name="lookup_music")
+            self.assertEqual(len(result.items), 1)
+            self.assertEqual(result.text, "OK" if item is message else "")
+
     async def test_never_return_complete_looking_json_on_truncation_failure_or_partial_status(self):
         for ending in [[], [{"type": "response.failed"}], [{"type": "response.incomplete"}],
                        [{"type": "response.completed", "response": {"status": "incomplete"}}],
@@ -303,8 +348,10 @@ class GatewayTests(unittest.TestCase):
             (0.11, {"type": "response.output_text.delta", "delta": "SECRET_PROGRAM"}),
             (0.11, {"type": "response.output_text.delta", "delta": " END"}), (0.11, completed()),
         ]]
-        self.assertEqual(llm.invoke_program("gpt-6.3-astra", "SECRET_SYSTEM", "SECRET_CONTEXT", "SECRET_AUDIO",
-                                            [], idle_timeout=0.35), ("SECRET_PROGRAM END", False, {}))
+        reply = llm.invoke_program("gpt-6.3-astra", "SECRET_SYSTEM", "SECRET_CONTEXT", "SECRET_AUDIO",
+                                   [], idle_timeout=0.35)
+        self.assertEqual((reply.text, reply.more, reply.usage), ("SECRET_PROGRAM END", False, {}))
+        self.assertEqual(reply.items, [{"role": "assistant", "content": reply.text}])
         self.assertEqual(len(self.server.requests), 1)
         path, body = self.server.requests[0]
         self.assertEqual(path, "/v1/responses")
@@ -340,7 +387,8 @@ class GatewayTests(unittest.TestCase):
                                                          "error": {"code": "context_length_exceeded"}}})]]
         def invoke():
             return llm.invoke_program("gpt-6.3-astra", "sys", "text", "clip", [])
-        self.assertEqual(invoke(), ("vec3 renderShow(", True, {}))
+        partial = invoke()
+        self.assertEqual((partial.text, partial.more, partial.usage), ("vec3 renderShow(", True, {}))
         for expected in ["连接中断", "请求大小", "上下文容量"]:
             with self.assertRaisesRegex(RuntimeError, expected):
                 invoke()

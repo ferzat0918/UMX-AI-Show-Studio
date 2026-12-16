@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 Tick = Callable[[str, int], None]
@@ -125,21 +126,75 @@ class ContextExceeded(StreamInterrupted):
     """The provider explicitly rejected the complete context."""
 
 
-def _text_parts(response: Any, finished: dict[int, str], pieces: dict[int, list[str]]) -> str:
-    messages = [_output_item(item) for item in _field(response, "output") or []
-                if _field(item, "type") == "message"]
-    if any(messages):
-        return "".join(text for text in messages if text)
-    # Some proxies omit output altogether. The SDK's output_text property assumes a list.
-    raw_text = response.get("output_text") if isinstance(response, dict) else None
-    return raw_text or "".join(
-        finished.get(i) or "".join(pieces.get(i, [])) for i in sorted(finished.keys() | pieces.keys())
-    )
+@dataclass
+class ProgramReply:
+    text: str
+    more: bool
+    usage: dict[str, int]
+    # Private Responses input for the next turn. Never copy to progress or the published manifest.
+    items: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        return [item for item in self.items if item.get("type") == "function_call"]
 
 
-async def read_program(stream: AsyncIterable, tick: Tick) -> tuple[str, bool, dict[str, int]]:
-    """Read only visible message text. Incomplete output can *only* continue on an explicit length stop."""
-    finished: dict[int, str] = {}
+def _capture_item(slot: dict, item: Any, *, final: bool) -> None:
+    """Keep only replayable fields. A reasoning item's encrypted payload is final only on done."""
+    kind = _field(item, "type")
+    if kind == "function_call":
+        slot["type"] = kind
+        for key in ("name", "call_id", "id", "arguments", "status"):
+            if value := _field(item, key):
+                slot[key] = value
+        if final and _field(item, "status") in ("incomplete", "failed"):
+            raise StreamInterrupted("incomplete tool call")
+        if final:
+            slot.pop("status", None)
+    elif kind == "message":
+        slot["role"] = "assistant"
+        if _field(item, "phase") in ("commentary", "final_answer"):
+            slot["phase"] = _field(item, "phase")
+        if text := _output_item(item):
+            slot["content"] = text
+    elif kind == "reasoning" and final and _field(item, "encrypted_content") and _field(item, "id"):
+        slot.update(type=kind, id=_field(item, "id"), summary=[],
+                    encrypted_content=_field(item, "encrypted_content"))
+
+
+def _program_items(slots: dict[int, dict], pieces: dict[int, list[str]], response: Any) -> list[dict]:
+    """Prefer the complete output array even when a proxy renumbers items after dropping reasoning."""
+    streamed = []
+    for i, part in sorted(slots.items()):
+        if not part:
+            continue
+        if part.get("type") == "function_call":
+            part.setdefault("arguments", "".join(pieces.get(i, [])))
+        elif part.get("role") == "assistant":
+            part.setdefault("content", "".join(pieces.get(i, [])))
+        streamed.append(part)
+
+    terminal = []
+    for entry in _field(response, "output") or []:
+        part = {}
+        _capture_item(part, entry, final=True)
+        if part:
+            terminal.append(part)
+    if not terminal:
+        return streamed
+    # A sparse terminal event can omit whole item types or the arguments supplied in deltas.
+    calls = {item.get("call_id"): item for item in streamed if item.get("type") == "function_call"}
+    for item in terminal:
+        if item.get("type") == "function_call" and item.get("call_id") in calls:
+            item.setdefault("arguments", calls[item["call_id"]].get("arguments", ""))
+    kinds = {item.get("type", "message") for item in terminal}
+    missing = [item for item in streamed if item.get("type", "message") not in kinds]
+    return [*missing, *terminal]
+
+
+async def read_program(stream: AsyncIterable, tick: Tick, *, tool_name: str | None = None) -> ProgramReply:
+    """Commit text or tool calls only at a successful terminal event, regardless of stream fragmentation."""
+    slots: dict[int, dict[str, Any]] = {}
     pieces: dict[int, list[str]] = {}
     async for event in stream:
         kind = _field(event, "type", "")
@@ -160,23 +215,55 @@ async def read_program(stream: AsyncIterable, tick: Tick) -> tuple[str, bool, di
                     raise StreamInterrupted("provider did not finish")
             elif not response or status not in (None, "completed"):
                 raise StreamInterrupted("invalid terminal status")
-            text = _text_parts(response, finished, pieces)
-            if not text.strip():
+
+            items, messages, call_ids = [], [], set()
+            for part in _program_items(slots, pieces, response):
+                if part.get("type") == "function_call":
+                    call_id = part.get("call_id")
+                    if (more or not tool_name or part.get("name") != tool_name or not isinstance(call_id, str)
+                            or not call_id or call_id in call_ids or not isinstance(part.get("arguments"), str)
+                            or not part["arguments"].strip() or "role" in part):
+                        raise InvalidOutput("invalid or incomplete tool call")
+                    call_ids.add(call_id)
+                    part.pop("status", None)
+                elif part.get("role") == "assistant":
+                    if not part.get("content"):
+                        continue
+                    messages.append(part)
+                items.append(part)
+            if not messages and isinstance(response, dict) and response.get("output_text"):
+                messages.append({"role": "assistant", "content": response["output_text"]})
+                items.extend(messages)
+            text = "".join(m["content"] for m in messages if m.get("phase") != "commentary")
+            if not call_ids and not text.strip():
                 raise InvalidOutput("missing program text")
             usage = _field(response, "usage")
             observed = {k: _field(usage, k) for k in ("input_tokens", "output_tokens")
                         if isinstance(_field(usage, k), int)}
-            tick("validating", 0)
-            return text, more, observed
-        if kind == "response.output_text.delta":
+            tick("lookup" if call_ids else "validating", 0)
+            return ProgramReply(text, more, observed, items)
+
+        if kind in ("response.output_item.added", "response.output_item.done"):
+            _capture_item(slots.setdefault(index, {}), item, final=kind.endswith(".done"))
+        if kind in ("response.function_call_arguments.delta", "response.function_call_arguments.done"):
+            slot = slots.setdefault(index, {})
+            slot["type"] = "function_call"
+            if kind.endswith(".delta"):
+                pieces.setdefault(index, []).append(_field(event, "delta") or "")
+            elif args := _field(event, "arguments"):
+                slot["arguments"] = args
+            tick("lookup", 0)
+        elif _field(item, "type") == "function_call":
+            tick("lookup", 0)
+        elif kind in ("response.output_text.delta", "response.output_text.done"):
+            slot = slots.setdefault(index, {})
+            slot["role"] = "assistant"
             delta = _field(event, "delta") or ""
-            pieces.setdefault(index, []).append(delta)
+            if kind.endswith(".delta"):
+                pieces.setdefault(index, []).append(delta)
+            elif text := _field(event, "text"):
+                slot["content"] = text
             tick("generating", len(delta))
-        elif kind in ("response.output_item.done", "response.output_text.done"):
-            value = _output_item(item) if _field(item, "type") == "message" else _field(event, "text")
-            if value:
-                finished[index] = value
-            tick("generating" if value else "processing", 0)
         elif "reasoning" in kind or _field(item, "type") == "reasoning":
             tick("reasoning", 0)
         else:

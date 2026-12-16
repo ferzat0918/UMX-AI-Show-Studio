@@ -114,6 +114,16 @@ async function run() {
     assert.match(await text("#jobProgress"), /19 个声学参考标记/);
     assert.match(await text("#jobProgress"), /45:0[0-9]/);
     assert.doesNotMatch(await text("#pipelineBanner"), /30:00|逐段|审美|1 \/ 19|重试/);
+    assert.match(await text("#contextSummary"), /资料文本 1,042,116 字符/);
+    const indexed = { ...context, indexed: true, lookups: 0, text_chars: 55245, lookup_chars: 0, lookup_errors: 0 };
+    await page.evaluate(j => renderJobStatus(j), { ...whole, context_info: indexed });
+    assert.match(await text("#contextSummary"), /20 路器乐索引.*按需查询 0 次.*首轮文本 55,245 字符/);
+    await page.evaluate(j => renderJobStatus(j), {
+      ...whole, context_info: { ...indexed, lookups: 2, input_tokens: 33001 },
+      progress: { started_at: base, calls: { main: { ...main, deadline_sec: null, phase: "lookup", turn: 2 } } },
+    });
+    assert.match(await text("#contextSummary"), /按需查询 2 次.*上一轮输入 33,001 tokens/);
+    assert.match(await text(".call-phase"), /查询器乐数据/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
     if (process.env.UI_WHOLE_MOBILE) await panel.screenshot({ path: process.env.UI_WHOLE_MOBILE });
     await page.setViewportSize({ width: 1360, height: 910 });
@@ -131,7 +141,8 @@ async function run() {
     assert.match(await text("#progressTitle"), /360 \/ 16,955 帧/);
     const result = {
       mode: "whole_song_v1", artifacts: { director_preview_url: "/none" },
-      song_identity: { title: "Sunny", artist: "Offline" }, context_info: { ...context, turns: 2, input_tokens: 381234 },
+      song_identity: { title: "Sunny", artist: "Offline" },
+      context_info: { ...indexed, turns: 3, lookups: 2, lookup_chars: 1024, first_input_tokens: 33001, input_tokens: 34200 },
       whole_program: { source: "vec3 renderShow(BlockInfo b, SurfaceCoords sc) { return vec3(0.); }",
         model: "gpt-6.3-astra", notes: "<b>Test</b>", compiled: true, repairs: 1 },
       metrics: { spatial_coverage_mean_pct: 40.5, whole_ceiling_mean_luma: 0.22, mean_optical_flux: 0.01 },
@@ -149,6 +160,8 @@ async function run() {
     }, result);
     assert.match(await text("#criticBadge"), /1 份整曲程序 · 19 个声学参考标记/);
     assert.equal(await text("#scoreBox"), "<b>Test</b>");
+    assert.match(await text("#dossierBox"), /按需查询2 次 · 返回 1,024 字符/);
+    assert.match(await text("#dossierBox"), /首轮输入33,001 tokens末轮输入34,200 tokens/);
     assert.equal(await page.locator("#scoreBox b").count(), 0);
     assert.equal(await page.locator("#sectionTabs button").count(), 0);
     assert.equal(await page.locator("#legacyContract").isVisible(), false);

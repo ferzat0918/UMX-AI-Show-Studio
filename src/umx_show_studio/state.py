@@ -215,7 +215,8 @@ class ShowProjectState(TypedDict, total=False):
     references: dict[str, Any]
     song_input: dict[str, str]
     context_info: dict[str, Any]
-    dialogue: list[dict[str, str]]
+    dialogue: list[dict[str, Any]]
+    lookup_pending: bool
     partial_reply: str
     whole_program: dict[str, Any]
     compile_feedback: str

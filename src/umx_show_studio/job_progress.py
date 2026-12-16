@@ -40,7 +40,9 @@ def _model_event(job: dict, event: dict) -> bool:
         calls.pop(slot, None)
         elapsed = max(0, round(time.time() - event["started_at"]))
         if event["mode"] == "whole_song":
-            job["logs"].append(f"[AI] {label} · 整曲对话第 {event['turn']} 轮 · {elapsed} 秒 · 收到 {event['output_chars']} 字符")
+            detail = (f"请求查询器乐数据 {event['lookups']} 次" if event.get("lookups")
+                      else f"收到 {event['output_chars']} 字符")
+            job["logs"].append(f"[AI] {label} · 整曲对话第 {event['turn']} 轮 · {elapsed} 秒 · {detail}")
         else:
             job["logs"].append(f"[AI] {label} · 已通过校验 · {elapsed} 秒 · 重试 {event['attempt'] - 1} 次")
         return True
@@ -88,7 +90,7 @@ def apply_event(job: dict[str, Any], mode: str, event: dict[str, Any]) -> bool:
             job["context_info"] = result["context_info"]
         if "rejected_programs" in result:
             job["repairs"] = len(result["rejected_programs"])
-        if name == "program_show" and result.get("partial_reply"):
+        if name == "program_show" and (result.get("partial_reply") or result.get("lookup_pending")):
             continue
         if "sections_to_reprogram" in result:
             job["batch_size"] = len(result["sections_to_reprogram"])

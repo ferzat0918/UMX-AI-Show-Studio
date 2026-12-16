@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from umx_show_studio import context_bundle, whole_context
 from umx_show_studio.membrane_routing import MEMBRANE_ROUTE, instrumental_audio_path
+from umx_show_studio.model_stream import ProgramReply
+from umx_show_studio.music_index import MusicIndex, TOOL_NAME
 from umx_show_studio.whole_shader import TRACKS, WHOLE_PREAMBLE, build_whole_shader, music_texture
 
 
@@ -70,22 +72,25 @@ class ContextTests(unittest.TestCase):
             self.assertEqual(len(positions), 4459)
             self.assertEqual(positions, set(zip(lut["pix_xs"], lut["pix_ys"])))
             self.assertEqual(len(ctx["acoustic_estimates"]["sections"]), 19)
-            self.assertEqual(len(ctx["events_sec"]["hihat_times"]), 123)
-            self.assertAlmostEqual(ctx["events_sec"]["hihat_times"][-1], 1109 / 60 - 0.01, places=5)
-            self.assertEqual(ctx["bars"][0]["sec"][0], 0)
-            self.assertAlmostEqual(ctx["bars"][-1]["sec"][1], 1109 / 60, places=3)
+            index = ctx["music_index"]
+            self.assertEqual(index["event_counts"]["hihat_times"], 123)
+            self.assertEqual(index["bar_starts_sec"][0], 0)
+            self.assertEqual(index["duration_sec"], 1109 / 60)
+            self.assertEqual(index["tool"], TOOL_NAME)
+            self.assertEqual(len(index["tracks"]), 20)
+            self.assertTrue({"samples", "bars", "events_sec"}.isdisjoint(ctx))
             self.assertIn("铜管很突出", json.dumps(ctx, ensure_ascii=False))
             self.assertNotRegex(json.dumps(ctx, ensure_ascii=False), r"vocal|lyrics|人声|PRIVATE|priority_rank|严格左右镜像")
             self.assertNotRegex(WHOLE_PREAMBLE, r"u_primaryColor|u_secTime|u_energyTier|u_stemVocal|HERO")
             self.assertEqual(state["lyrics"][0]["text"], "PRIVATE_LINE")
+            data = MusicIndex(state)
             with np.load(state["acoustic"]["features_npz_path"]) as features:
                 tex = music_texture(features)
                 self.assertEqual(tex.shape, (10, 1024, 4))
                 for i, (name, key) in enumerate(TRACKS.items()):
-                    rows = ctx["samples"]["tracks"][name]
-                    digits = "".join(s * 60 if len(s) == 3 else s for s in rows)
-                    raw = np.frombuffer(digits.encode(), dtype="S3").astype(int)[:1109]
-                    np.testing.assert_array_equal(raw, np.rint(features[key] * 255))
+                    raw = data.lookup(json.dumps({"view": "frames", "tracks": [name], "start_sec": 0,
+                                                  "end_sec": index["duration_sec"]}))
+                    np.testing.assert_allclose(raw["tracks"][name], features[key], atol=0.0000051)
                     for idx in [0, 1023, 1024, 1108]:
                         self.assertEqual(tex[5 * (idx // 1024) + i // 4, idx % 1024, i % 4], features[key][idx])
 
@@ -123,6 +128,10 @@ class ContextTests(unittest.TestCase):
 class DialogueTests(unittest.TestCase):
     def test_repairs_use_same_inputs_and_full_history_without_fixed_revision_count(self):
         from umx_show_studio.nodes import whole_programmer as programmer
+
+        def reply(text, more=False, usage=None):
+            return ProgramReply(text, more, usage or {}, [{"role": "assistant", "content": text}])
+
         with tempfile.TemporaryDirectory() as tmp:
             state = song(Path(tmp))
             state.update(whole_context.prepare_context_node(state))
@@ -130,7 +139,7 @@ class DialogueTests(unittest.TestCase):
             with patch.object(programmer, "invoke_program") as call:
                 for n in range(3):
                     text = f"vec3 renderShow(BlockInfo b, SurfaceCoords s) {{return missing{n};}}"
-                    call.return_value = (text, False, {})
+                    call.return_value = reply(text)
                     before = state.get("dialogue", [])
                     state.update(programmer.program_show_node(state))
                     self.assertEqual(call.call_args.args[4], before)
@@ -141,10 +150,10 @@ class DialogueTests(unittest.TestCase):
                     self.assertEqual(state["dialogue"][-2], {"role": "assistant", "content": text})
                     self.assertIn(state["compile_feedback"], state["dialogue"][-1]["content"])
                 part = "作品说明\n```glsl\nvec3 renderShow(BlockInfo b, SurfaceCoords s){return vec3("
-                call.return_value = (part, True, {})
+                call.return_value = reply(part, True)
                 state.update(programmer.program_show_node(state))
                 self.assertEqual(state["partial_reply"], part)
-                call.return_value = ("s.u, 0.0, 1.0);}\n```", False, {"input_tokens": 1234})
+                call.return_value = reply("s.u, 0.0, 1.0);}\n```", usage={"input_tokens": 1234})
                 state.update(programmer.program_show_node(state))
                 self.assertEqual(len(call.call_args.args[4]), 8)
                 state.update(programmer.compile_show_node(state))
@@ -205,6 +214,96 @@ class WholeGraphTests(unittest.TestCase):
         terminal["response"]["usage"] = {"input_tokens": 123456, "output_tokens": 872}
         self.gateway.replies.append([(0, {"type": "response.output_text.delta", "delta": text}), (0, terminal)])
 
+    def test_model_can_query_multiple_ranges_then_resume_in_same_dialogue_and_repair(self):
+        from test_model_stream import completed
+        from umx_show_studio import graph
+        from umx_show_studio.job_progress import apply_event
+
+        def call(n, view, tracks, a, b):
+            return {"type": "function_call", "call_id": f"call_{n}", "name": TOOL_NAME,
+                    "arguments": json.dumps(dict(view=view, tracks=tracks, start_sec=a, end_sec=b))}
+
+        first = call(1, "frames", ["kick", "voice0"], 0.5, 0.6)
+        second = call(2, "events", ["beat_times"], 1, 2)
+        opaque = {"type": "reasoning", "id": "rs_test", "encrypted_content": "OPAQUE_TEST", "summary": []}
+        note = {"type": "message", "role": "assistant", "phase": "commentary",
+                "content": [{"type": "output_text", "text": "PRIVATE_NOTE"}]}
+        terminal = completed([opaque, note, first, second])
+        terminal["response"]["usage"] = {"input_tokens": 22001, "output_tokens": 27}
+        self.gateway.replies.append([(0, terminal)])
+        self.gateway.replies.append([(0, completed([call(3, "bars", ["bass"], 0.1, 1.5)]))])
+        self.respond("vec3 renderShow(BlockInfo b, SurfaceCoords sc) {return badName;}")
+        self.respond(PROGRAM)
+        job = {"logs": []}
+        for mode, event in self.workflow.stream(
+            self.st, self.cfg, stream_mode=["tasks", "updates", "custom"], interrupt_after=["program_show"],
+        ):
+            apply_event(job, mode, event)
+        self.assertNotIn("program_show", job["completed_nodes"])
+        snapshot = self.workflow.get_state(self.cfg)
+        self.assertEqual(snapshot.next, ("program_show",))
+        self.assertNotIn("whole_program", snapshot.values)
+        self.assertEqual(job["context_info"]["lookups"], 2)
+        self.assertNotRegex(json.dumps(job), "OPAQUE_TEST|PRIVATE_NOTE|call_1|times_sec|function_call|base64")
+        resumed = graph.build_show_studio_graph(self.root / "checkpoint.sqlite")
+        self.addCleanup(resumed.checkpointer.conn.close)
+        result = resumed.invoke(None, self.cfg)
+        self.assertEqual(result["whole_program"]["source"], PROGRAM)
+        self.assertEqual(result["whole_program"]["repairs"], 1)
+        self.assertEqual(result["context_info"]["turns"], 4)
+        self.assertEqual(result["context_info"]["first_input_tokens"], 22001)
+        self.assertEqual(result["context_info"]["input_tokens"], 123456)
+        self.assertEqual(result["context_info"]["lookups"], 3)
+        self.assertGreater(result["context_info"]["lookup_chars"], 0)
+        self.assertNotRegex(json.dumps(result["package_manifest"]), "PRIVATE_NOTE|call_1|OPAQUE_TEST|index_sha256")
+        self.assertEqual(len(self.gateway.requests), 4)
+        inputs = [body["input"] for _, body in self.gateway.requests]
+        for previous, current in zip(inputs, inputs[1:]):
+            self.assertEqual(previous, current[:len(previous)])
+        reason, message, a, b, out_a, out_b = inputs[1][2:]
+        self.assertEqual(reason, opaque)
+        self.assertEqual(message, {"role": "assistant", "phase": "commentary", "content": "PRIVATE_NOTE"})
+        self.assertEqual([a, b], [first, second])
+        self.assertEqual([out_a["call_id"], out_b["call_id"]], ["call_1", "call_2"])
+        self.assertEqual(out_a["type"], "function_call_output")
+        self.assertEqual(len(json.loads(out_a["output"])["tracks"]["kick"]), 6)
+        self.assertEqual(json.loads(out_b["output"])["events_sec"], {"beat_times": [1.15, 1.65]})
+        self.assertEqual(json.loads(inputs[2][-1]["output"])["columns"], ["bass"])
+        self.assertIn("badName", inputs[3][-1]["content"])
+
+    def test_rejected_channel_can_be_corrected_and_lookup_can_interrupt_length_continuation(self):
+        from test_model_stream import completed
+        cut = len(PROGRAM) // 2
+        partial = {"type": "response.incomplete", "response": {"status": "incomplete",
+                   "incomplete_details": {"reason": "max_output_tokens"}}}
+        self.gateway.replies.append([(0, {"type": "response.output_text.delta", "delta": PROGRAM[:cut]}), (0, partial)])
+        for i, track in enumerate(("stem_vocal", "kick")):
+            item = {"type": "function_call", "call_id": f"call_{i}", "name": TOOL_NAME,
+                    "arguments": json.dumps(dict(view="frames", tracks=[track], start_sec=0, end_sec=1))}
+            self.gateway.replies.append([(0, completed([item]))])
+        self.respond(PROGRAM[cut:])
+        result = self.workflow.invoke(self.st, self.cfg, interrupt_after=["compile_show"])
+        self.assertEqual(result["context_info"]["lookup_errors"], 1)
+        self.assertEqual(result["context_info"]["lookups"], 1)
+        self.assertEqual(result["whole_program"]["source"], PROGRAM)
+        self.assertTrue(result["whole_program"]["compiled"])
+        denied = self.gateway.requests[2][1]["input"][-1]["output"]
+        self.assertIn("error", json.loads(denied))
+        self.assertNotIn("vocal", denied)
+
+    def test_pre_index_checkpoint_keeps_its_original_prompt_without_tools(self):
+        from umx_show_studio.nodes.whole_programmer import program_show_node
+        self.respond(PROGRAM)
+        state = {**self.st, **whole_context.prepare_context_node(self.st)}
+        state["song_input"].pop("index_sha256")
+        state["song_input"]["text"] = "ORIGINAL_PRE_INDEX_INPUT"
+        state["context_info"] = {"turns": 1}
+        result = program_show_node(state)
+        self.assertEqual(result["context_info"]["turns"], 2)
+        request = self.gateway.requests[0][1]
+        self.assertNotIn("tools", request)
+        self.assertEqual(request["input"][1]["content"][-1]["text"], "ORIGINAL_PRE_INDEX_INPUT")
+
     def test_single_request_for_19_markers_real_gpu_export_and_bit_exact_backfill(self):
         import gzip
         import struct
@@ -233,11 +332,15 @@ class WholeGraphTests(unittest.TestCase):
         self.assertNotRegex(json.dumps(job), "base64|renderShow|PRIVATE_LINE|voice0|references.*snippet")
         self.assertEqual(len(self.gateway.requests), 1)
         _, request = self.gateway.requests[0]
+        self.assertEqual(request["tool_choice"], "auto")
+        self.assertEqual([t["name"] for t in request["tools"]], [TOOL_NAME])
         self.assertEqual(len(request["input"]), 2)
         parts = request["input"][1]["content"]
         self.assertEqual([part["type"] for part in parts], ["input_audio", "input_text"])
         self.assertEqual(parts[0]["audio_url"], whole_context.accompaniment(self.st))
         self.assertIn("ref_18", parts[1]["text"])
+        self.assertIn('"music_index"', parts[1]["text"])
+        self.assertNotIn('"samples"', parts[1]["text"])
         self.assertNotRegex(parts[1]["text"], "section_contracts|PRIVATE_LINE|vocal_energy|u_stemVocal|priority_rank")
         folder = self.root / "output"
         manifest = json.loads((folder / "show_manifest.json").read_text())

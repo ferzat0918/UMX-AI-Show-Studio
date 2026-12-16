@@ -45,7 +45,7 @@ function stepLabel(job) {
 }
 const PHASE_LABEL = {
   waiting: "等待模型响应", processing: "模型处理中", reasoning: "正在推理",
-  generating: "正在生成", validating: "正在校验", interrupted: "本次请求中断",
+  generating: "正在生成", validating: "正在校验", lookup: "查询器乐数据", interrupted: "本次请求中断",
 };
 
 function jobMeta(job) {
@@ -140,12 +140,16 @@ function renderProgress() {
   const context = job.context_info;
   const summary = [];
   if (whole && context) {
-    summary.push(context.has_audio ? "完整伴奏" : "器乐数据", context.tracks + " 路轨迹",
+    summary.push(context.has_audio ? "完整伴奏" : "器乐数据", context.tracks + (context.indexed ? " 路器乐索引" : " 路轨迹"),
       context.blocks + " 块灯膜", context.markers + " 个声学参考标记");
+    if (context.indexed) {
+      summary.push("按需查询 " + context.lookups + " 次");
+      if (context.lookup_errors) summary.push("查询参数需修正 " + context.lookup_errors + " 次");
+    }
     if (Number.isFinite(context.input_tokens)) {
       summary.push("上一轮输入 " + context.input_tokens.toLocaleString("zh-CN") + " tokens");
     } else if (context.text_chars) {
-      summary.push("资料文本 " + context.text_chars.toLocaleString("zh-CN") + " 字符");
+      summary.push((context.indexed ? "首轮文本 " : "资料文本 ") + context.text_chars.toLocaleString("zh-CN") + " 字符");
     }
   }
   document.getElementById("contextSummary").textContent = summary.join("  ·  ");
@@ -257,11 +261,18 @@ function showWholeProgram(m) {
   details.className = "song-details";
   const rows = [
     ["曲目", [m.song_identity?.title, m.song_identity?.artist].filter(Boolean).join(" · ") || "未识别"],
-    ["输入", (ctx.has_audio ? "完整伴奏 · " : "") + ctx.tracks + " 路器乐轨迹 · " + ctx.frames?.toLocaleString("zh-CN") + " 帧"],
+    ["输入", (ctx.has_audio ? "完整伴奏 · " : "") + ctx.tracks + (ctx.indexed ? " 路器乐索引" : " 路器乐轨迹")],
+    ["渲染", ctx.frames?.toLocaleString("zh-CN") + " 帧 · 全曲连续"],
     ["空间", ctx.blocks + " 块灯膜 · 4,459 颗 RGBW 灯珠"],
     ["联动", "灯膜使用器乐，人声与歌词留给 LED"],
     ["创作", [program.model, "同一对话 " + ctx.turns + " 轮", "编译修正 " + program.repairs + " 次"].join(" · ")],
   ];
+  if (ctx.indexed) {
+    rows.push(["按需查询", ctx.lookups + " 次 · 返回 " + ctx.lookup_chars.toLocaleString("zh-CN") + " 字符"]);
+    if (ctx.turns > 1 && Number.isFinite(ctx.first_input_tokens)) {
+      rows.push(["首轮输入", ctx.first_input_tokens.toLocaleString("zh-CN") + " tokens"]);
+    }
+  }
   if (Number.isFinite(ctx.input_tokens)) rows.push(["末轮输入", ctx.input_tokens.toLocaleString("zh-CN") + " tokens"]);
   for (const [name, value] of rows) {
     const key = document.createElement("dt");

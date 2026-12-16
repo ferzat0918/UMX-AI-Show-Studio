@@ -130,7 +130,8 @@ def _whole_song_graph() -> StateGraph:
     builder.add_edge("collect_references", "prepare_context")
     builder.add_edge("prepare_context", "program_show")
     builder.add_conditional_edges(
-        "program_show", lambda state: "program_show" if state.get("partial_reply") else "compile_show",
+        "program_show", lambda state: "program_show" if state.get("partial_reply") or state.get("lookup_pending")
+        else "compile_show",
         ["program_show", "compile_show"],
     )
     builder.add_conditional_edges(

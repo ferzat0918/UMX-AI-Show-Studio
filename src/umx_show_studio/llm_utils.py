@@ -25,7 +25,7 @@ from .config import (
     LITELLM_BASE_URL,
     REASONING_EFFORT,
 )
-from .model_stream import ContextExceeded, InvalidOutput, StreamInterrupted, read_chat, read_program, read_responses
+from .model_stream import ContextExceeded, InvalidOutput, ProgramReply, StreamInterrupted, read_chat, read_program, read_responses
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -78,7 +78,7 @@ class _Progress:
 
     def tick(self, phase: str, added: int) -> None:
         old = self.data["phase"]
-        if phase == "processing" and old in ("reasoning", "generating"):
+        if phase == "processing" and old in ("reasoning", "generating", "lookup"):
             phase = old
         self.data.update(
             events=self.data["events"] + 1, last_event_at=time.time(),
@@ -229,20 +229,22 @@ def invoke_structured(
 
 async def _program_turn(
     params: dict[str, Any], progress: _Progress, idle_timeout: float,
-) -> tuple[str, bool, dict[str, int]]:
+) -> ProgramReply:
     # No absolute deadline: the read timeout resets whenever the gateway sends data.
     async with AsyncOpenAI(
         base_url=LITELLM_BASE_URL, api_key=LITELLM_API_KEY, max_retries=0,
         timeout=Timeout(idle_timeout, connect=20.0, write=120.0),
     ) as client:
         async with await client.responses.create(**params) as stream:
-            return await read_program(stream, progress.tick)
+            tool_name = params["tools"][0]["name"] if params.get("tools") else None
+            return await read_program(stream, progress.tick, tool_name=tool_name)
 
 
 def invoke_program(
-    model: str, system: str, text: str, audio_url: str, history: list[dict[str, str]],
+    model: str, system: str, text: str, audio_url: str, history: list[dict[str, Any]],
     *, idle_timeout: float = 3600, effort: str = REASONING_EFFORT,
-) -> tuple[str, bool, dict[str, int]]:
+    lookup_tool: dict[str, Any] | None = None, turn: int = 1,
+) -> ProgramReply:
     """Replay a single local conversation through the stateless gateway, never a reduced fallback."""
     content = []
     if audio_url:
@@ -253,12 +255,14 @@ def invoke_program(
         "reasoning": {"effort": effort},
         "input": [{"role": "system", "content": system}, {"role": "user", "content": content}, *history],
     }
+    if lookup_tool:
+        params.update(tools=[lookup_tool], tool_choice="auto")
     with _LLM_SEMAPHORE:
         progress = _Progress("", idle_timeout, None)
-        progress.data["turn"] = 1 + sum(m["role"] == "assistant" for m in history)
+        progress.data["turn"] = turn
         progress.start(model, "whole_song", effort, "")
         try:
-            text, more, usage = asyncio.run(_program_turn(params, progress, idle_timeout))
+            reply = asyncio.run(_program_turn(params, progress, idle_timeout))
         except (APIError, httpx.HTTPError, TimeoutError, StreamInterrupted, InvalidOutput) as exc:
             code = getattr(exc, "code", "")
             if isinstance(exc, ContextExceeded) or code in ("context_length_exceeded", "input_too_long"):
@@ -268,11 +272,11 @@ def invoke_program(
             ):
                 reason = "整曲请求超过网关允许的请求大小"
             elif isinstance(exc, InvalidOutput):
-                reason = "模型没有返回可见程序文本"
+                reason = "模型没有返回完整程序或有效的器乐查询"
             else:
                 reason = _failure(exc)[0]
             progress.finish("interrupted", reason)
             raise RuntimeError(f"整曲编程中断，{reason}。没有删减资料或切换模型。") from None
-        progress.data.update(usage, output_chars=len(text), continuing=more)
+        progress.data.update(reply.usage, output_chars=len(reply.text), continuing=reply.more, lookups=len(reply.calls))
         progress.finish("done")
-        return text, more, usage
+        return reply

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
 
 from ..llm_utils import invoke_program
+from ..music_index import LOOKUP_TOOL, MusicIndex
 from ..renderer import validate_membrane_shader
 from ..state import ShowProjectState
 from ..whole_context import accompaniment
@@ -28,23 +30,47 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
     if hashlib.sha256(audio.encode()).hexdigest() != initial["audio_sha256"]:
         raise RuntimeError("整曲伴奏在本次会话中发生变化，已停止以避免混用版本。")
     dialogue = state.get("dialogue", [])
-    text, more, usage = invoke_program(
+    turn = state["context_info"].get("turns", 0) + 1
+    indexed = bool(initial.get("index_sha256"))
+    reply = invoke_program(
         initial["model"], initial["system"], initial["text"], audio, dialogue, effort=initial["effort"],
+        lookup_tool=LOOKUP_TOOL if indexed else None, turn=turn,
     )
-    partial = state.get("partial_reply", "")
-    if more and partial and dialogue[-2]["content"] == text:
-        raise RuntimeError("模型续写重复了上一段输出，已停止，未发布不完整程序。")
-    dialogue = [*dialogue, {"role": "assistant", "content": text}]
-    turn = sum(m["role"] == "assistant" for m in dialogue)
     info = {k: v for k, v in state["context_info"].items() if k not in ("input_tokens", "output_tokens")}
-    info.update(turns=turn, **usage)
+    info.update(turns=turn, **reply.usage)
+    if turn == 1 and "input_tokens" in reply.usage:
+        info["first_input_tokens"] = reply.usage["input_tokens"]
+    if reply.calls:
+        data = MusicIndex(state, expected_sha256=initial["index_sha256"])
+        results = []
+        for call in reply.calls:
+            value = data.lookup(call["arguments"])
+            payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            results.append({"type": "function_call_output", "call_id": call["call_id"], "output": payload})
+            if "error" in value:
+                info["lookup_errors"] += 1
+            else:
+                info["lookups"] += 1
+                info["lookup_chars"] += len(payload)
+        # Only completed tool exchanges become durable. Commentary alongside requests is never GLSL.
+        return {
+            "dialogue": [*dialogue, *reply.items, *results], "context_info": info, "lookup_pending": True,
+            "logs": [f"[索引] 已返回 {len(results)} 条查询结果，继续整曲对话"],
+        }
+    text, more = reply.text, reply.more
+    partial = state.get("partial_reply", "")
+    previous = next((m.get("content") for m in reversed(dialogue)
+                     if m.get("role") == "assistant" and m.get("phase") != "commentary"), None)
+    if more and partial and previous == text:
+        raise RuntimeError("模型续写重复了上一段输出，已停止，未发布不完整程序。")
+    dialogue = [*dialogue, *reply.items]
     if more:
         dialogue.append({
             "role": "user",
             "content": "输出在长度边界中断。请紧接上一条最后一个字符续写同一份回答，系统将直接拼接，无需重发已有部分。",
         })
         return {
-            "dialogue": dialogue, "partial_reply": partial + text, "context_info": info,
+            "dialogue": dialogue, "partial_reply": partial + text, "context_info": info, "lookup_pending": False,
             "logs": [f"[整曲] 第 {turn} 轮达到单次输出上限，保留原对话续写"],
         }
     source, notes = source_and_notes(partial + text)
@@ -53,7 +79,7 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
             "source": source, "notes": notes, "model": initial["model"], "effort": initial["effort"],
             "repairs": len(state.get("rejected_programs", [])), "compiled": False,
         },
-        "context_info": info, "dialogue": dialogue, "partial_reply": "", "compile_feedback": "",
+        "context_info": info, "dialogue": dialogue, "partial_reply": "", "compile_feedback": "", "lookup_pending": False,
         "logs": [f"[整曲] 第 {turn} 轮收到完整回答，源码 {len(source)} 字符"],
     }
 
