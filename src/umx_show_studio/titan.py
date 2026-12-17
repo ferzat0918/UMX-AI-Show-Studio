@@ -15,6 +15,9 @@ TRACK_NAME = "downlights_60fps.bin"
 HEADER = struct.Struct("<8sIIII20B")
 ORDER = tuple(range(32, 12, -1))
 COMPONENTS = ("r", "g", "b", "dimmer")
+# ZT Fixture View, SD1 (User), 8CH. The desk's blue and green offsets are reversed.
+SD1 = ("dimmer", "r", "b", "g", "white", "focus", "shutter", "colour_macro")
+DESK_PRIORITY = 100
 MAX_FRAMES = 60 * 3600
 MAX_TRACK = HEADER.size + 80 * MAX_FRAMES
 PROTOCOL = "UMXCLK01"
@@ -55,17 +58,24 @@ class Track:
         b = self.raw[pos+80:pos+160]
         return bytes((x * (50 - weight) + y * weight + 25) // 50 for x, y in zip(a, b))
 
-    def check(self) -> dict:
+    def check(self, profile: Profile) -> dict:
         used = set()
         digest = hashlib.sha256()
+        protected = set(range(512)).difference(profile.slots)
+        occupied = bytearray(512)
         for frame in range(self.steps):
             data = self.sample(frame * 30)
-            digest.update(data)
+            dmx = profile.dmx(data)
+            digest.update(dmx)
+            for slot, value in enumerate(dmx):
+                occupied[slot] |= value
             for i in range(0, 80, 4):
                 if data[i+3] * max(data[i:i+3]) >= 128:
                     used.add(ORDER[i//4])
+        if any(occupied[i] for i in protected):
+            raise ValueError("筒灯数据超出授权通道")
         return dict(frames=self.count, steps=self.steps, fixtures_used=len(used),
-                    sampled_sha256=digest.hexdigest(), live_output=False)
+                    protected_slots=len(protected), dmx_sha256=digest.hexdigest(), live_output=False)
 
 
 @dataclass(frozen=True)
@@ -76,30 +86,31 @@ class Profile:
     dimmer_limit: int
 
     @classmethod
+    def offline(cls, patch: Path) -> Profile:
+        starts = {f["number"]: f["start"] for f in patch_data(patch)["fixtures"]}
+        slots = tuple(starts[n] - 1 + SD1.index(k) for n in ORDER for k in COMPONENTS)
+        if len(set(slots)) != 80 or min(slots) < 299 or max(slots) >= 459:
+            raise ValueError("DMX 地址范围或重叠错误")
+        # Universe 0 cannot be sent by the E1.31 encoder.
+        return cls(0, DESK_PRIORITY, slots, 255)
+
+    @classmethod
     def verified(cls, config: dict, patch: Path) -> Profile:
         # Root-provisioned physical facts only. No channel defaults, no line takeover.
         if (not isinstance(config, dict) or config.get("patch_sha256") != PATCH_SHA256
                 or config.get("show") != "ZT" or config.get("line") != 1
-                or not isinstance(config.get("port"), str) or not config["port"].strip()
+                or config.get("port") != "Quartz DMX A" or config.get("mode") != "SD1 (User) 8CH"
                 or config.get("merge") != "equal_priority_htp"
                 or any(config.get(key) is not True for key in (
                     "unicast_verified", "channel_functions_verified", "desk_rgbd_zero_verified",
-                    "other_slots_unchanged_verified", "positions_verified", "release_verified"))):
+                    "other_slots_unchanged_verified", "positions_verified", "release_verified",
+                    "white_zero_shutter_open_verified", "shared_line_safety_verified"))):
             raise ValueError("尚未核对 ZT 输出口、合并、实灯位置与通道")
         uni, priority, limit = (config.get(k) for k in ("universe", "desk_priority", "dimmer_limit"))
         if (type(uni) is not int or not 1 <= uni <= 63999 or type(priority) is not int
-                or not 0 <= priority <= 200 or type(limit) is not int or not 1 <= limit <= 255):
+                or priority != DESK_PRIORITY or type(limit) is not int or not 1 <= limit <= 255):
             raise ValueError("无效的 sACN 域、等优先级或调光上限")
-        channels = config.get("channels")
-        if (not isinstance(channels, dict) or set(channels) != set(COMPONENTS)
-                or any(type(n) is not int or not 1 <= n <= 8 for n in channels.values())
-                or len(set(channels.values())) != 4):
-            raise ValueError("需要四个已确认且互不重叠的相对通道，编号从 1 开始")
-        starts = {f["number"]: f["start"] for f in patch_data(patch)["fixtures"]}
-        slots = tuple(starts[n] - 1 + channels[k] - 1 for n in ORDER for k in COMPONENTS)
-        if len(set(slots)) != 80 or min(slots) < 299 or max(slots) >= 459:
-            raise ValueError("DMX 地址范围或重叠错误")
-        return cls(uni, priority, slots, limit)
+        return cls(uni, priority, cls.offline(patch).slots, limit)
 
     def dmx(self, frame: bytes) -> bytes:
         if len(frame) != 80:
@@ -113,7 +124,8 @@ class Profile:
 
 def sacn(profile: Profile, cid: bytes, seq: int, data: bytes, terminated: bool = False) -> bytes:
     """E1.31 unicast data packet, DMX start code zero. No discovery or multicast."""
-    if len(cid) != 16 or len(data) != 512:
+    if (not 1 <= profile.universe <= 63999 or profile.priority != DESK_PRIORITY
+            or len(cid) != 16 or len(data) != 512):
         raise ValueError("无效 sACN 帧")
     return (struct.pack("!HH12sHI16s", 16, 0, b"ASC-E1.17\0\0\0", 0x7000 | 622, 4, cid)
             + struct.pack("!HI64sBHBBH", 0x7000 | 600, 2, b"UMX Show Studio / ZT Downlights",

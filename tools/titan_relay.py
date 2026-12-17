@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from umx_show_studio.titan import (
-    MAX_TRACK, PLAYER, PORT, PROTOCOL, RELAY, STUDIO, Profile, Track, patch_data, sacn,
+    MAX_TRACK, PLAYER, PORT, PROTOCOL, RELAY, STUDIO, Profile, Track, sacn,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,15 +85,17 @@ class Session:
 class Relay:
     def __init__(self, profile: Profile | None = None):
         self.profile = profile
+        self.offline = Profile.offline(PATCH)
         self.pending: Session | None = None
         self.active: Session | None = None
         self.working = False
         self.sender = None
         self.desk_ok = False
         self.last_check = 0.0
-        self.frames = self.position = 0
+        self.frames = self.position = self.lit = 0
         self.last_error = ""
         self.stream_task = None
+        self.last_monitor = None
 
     async def watch_desk(self):
         while True:
@@ -112,7 +115,8 @@ class Relay:
         return dict(ok=True, protocol=PROTOCOL, attached=self.desk_ok, verified=bool(self.profile),
                     ready=self.ready(), mode=self.active.mode if self.active else "off",
                     job_id=self.active.job if self.active else "", frames=self.frames,
-                    position_ms=self.position, last_error=self.last_error)
+                    position_ms=self.position, lit=self.lit, last_error=self.last_error,
+                    last_monitor=self.last_monitor)
 
     async def prepare(self, header: list[str], reader: asyncio.StreamReader) -> dict:
         if self.active or self.working:
@@ -131,7 +135,7 @@ class Relay:
             data = await asyncio.wait_for(reader.readexactly(int(size)), timeout=6)
             track = Track(data, track_hash)
             if mode == "check":
-                return dict(ok=True, protocol=PROTOCOL, **await asyncio.to_thread(track.check))
+                return dict(ok=True, protocol=PROTOCOL, **await asyncio.to_thread(track.check, self.offline))
             # One-use capability bound to this job, exact membrane file and mode.
             ticket = secrets.token_hex(32)
             self.pending = Session(ticket, job, mode, art_hash, track, time.monotonic() + PREPARE_TTL)
@@ -154,10 +158,11 @@ class Relay:
                 self.sender = Sender(self.profile)
         self.active = session
         self.stream_task = asyncio.current_task()
-        self.frames = self.position = 0
+        self.frames = self.position = self.lit = 0
         self.last_error = ""
         origin = None
         previous = -1
+        monitored = hashlib.sha256() if mode == "monitor" else None
         try:
             writer.write(b"+")
             await writer.drain()
@@ -165,6 +170,9 @@ class Relay:
                 raw = await asyncio.wait_for(reader.readexactly(CLOCK.size), timeout=TIMEOUT)
                 ms, elapsed = CLOCK.unpack(raw)
                 if ms == 0xffffffff:
+                    if monitored is not None and self.frames:
+                        self.last_monitor = dict(job_id=job, frames=self.frames,
+                                                 dmx_sha256=monitored.hexdigest(), live_output=False)
                     break
                 now = time.monotonic()
                 if origin is None:
@@ -174,10 +182,15 @@ class Relay:
                     raise ValueError("播放时钟异常")
                 previous = elapsed
                 frame = session.track.sample(ms)
+                profile = self.profile if mode == "titan" else self.offline
+                dmx = profile.dmx(frame)
+                self.lit = sum(dmx[slot] * max(dmx[slot+1:slot+4]) >= 128 for slot in profile.slots[3::4])
                 if mode == "titan":
                     if not self.ready():
                         raise ValueError("ZT 未连接")
-                    self.sender.send(self.profile.dmx(frame))
+                    self.sender.send(dmx)
+                else:
+                    monitored.update(dmx)
                 self.frames += 1
                 self.position = ms
                 writer.write(b"+")
@@ -227,7 +240,6 @@ class Relay:
 
 
 async def main():
-    patch_data(PATCH)
     if sys.argv[1:] not in ([], ["--enable-titan"]):
         raise SystemExit("Invalid relay arguments")
     relay = Relay(profile_from_disk() if sys.argv[1:] else None)

@@ -1,4 +1,4 @@
-"""All sockets are loopback. Synthetic channel positions must never be installed."""
+"""All sockets are loopback. Only a simulated universe is used, with the recorded SD1 slot order."""
 import asyncio
 import hashlib
 import json
@@ -15,11 +15,11 @@ from umx_show_studio.titan import HEADER, ORDER, PATCH_SHA256, PROTOCOL, Profile
 
 JOB = "show_20261217_000000_abcdef"
 ART = "4" * 64
-FAKE = dict(show="ZT", line=1, port="loopback", patch_sha256=PATCH_SHA256,
-            merge="equal_priority_htp", universe=62000, desk_priority=97, dimmer_limit=128,
+FAKE = dict(show="ZT", line=1, port="Quartz DMX A", mode="SD1 (User) 8CH", patch_sha256=PATCH_SHA256,
+            merge="equal_priority_htp", universe=62000, desk_priority=100, dimmer_limit=128,
             unicast_verified=True, channel_functions_verified=True, desk_rgbd_zero_verified=True,
             other_slots_unchanged_verified=True, positions_verified=True, release_verified=True,
-            channels=dict(r=7, g=2, b=3, dimmer=5))
+            white_zero_shutter_open_verified=True, shared_line_safety_verified=True)
 
 
 def fake_track(n=61):
@@ -58,7 +58,7 @@ class CodecTests(unittest.TestCase):
             self.assertRaises(ValueError, Profile.verified, bad, relay.PATCH)
         for key, val in (("desk_priority", 201), ("universe", 0), ("dimmer_limit", 256),
                          ("merge", "ltp"), ("unicast_verified", 1), ("positions_verified", False),
-                         ("channels", {**FAKE["channels"], "b": 7}), ("channels", {**FAKE["channels"], "b": 9})):
+                         ("port", "Quartz DMX B"), ("mode", "Other"), ("desk_priority", 101)):
             self.assertRaises(ValueError, Profile.verified, {**FAKE, key: val}, relay.PATCH)
 
     def test_wire_addresses_lengths_and_termination(self):
@@ -66,8 +66,12 @@ class CodecTests(unittest.TestCase):
         values = profile.dmx(fake_track(1)[44:])
         for i in range(20):
             base = 299 + i * 8
-            self.assertEqual(values[base:base+8], bytes([0, 0, 101, 0, 102, 0, 13+i, 0]))
+            self.assertEqual(values[base:base+8], bytes([102, 13+i, 101, 0, 0, 0, 0, 0]))
         self.assertFalse(any(values[:299] + values[459:]))
+        offline = Profile.offline(relay.PATCH)
+        self.assertRaises(ValueError,sacn,offline,b"a"*16,1,values)
+        self.assertEqual(offline.dmx(bytes([2, 3, 4, 1])*20)[299:307],bytes([1,2,4,3,0,0,0,0]))
+        self.assertEqual(offline.dmx(bytes([2, 3, 4, 1])*20)[451:459],bytes([1,2,4,3,0,0,0,0]))
         for term in (False, True):
             packet = sacn(profile, b"a"*16, 257, values, term)
             self.assertEqual(len(packet), 638)
@@ -76,7 +80,7 @@ class CodecTests(unittest.TestCase):
                 self.assertEqual(struct.unpack_from(">H",packet,start)[0], 0x7000 | (638-start))
             self.assertEqual(packet[18:38], struct.pack(">I", 4) + b"a"*16)
             self.assertEqual(packet[40:44], struct.pack(">I", 2))
-            self.assertEqual(packet[108:115],struct.pack(">BHBBH",97,0,1,64 if term else 0,62000))
+            self.assertEqual(packet[108:115],struct.pack(">BHBBH",100,0,1,64 if term else 0,62000))
             self.assertEqual(packet[117:126], bytes.fromhex("02 a1 00 00 00 01 02 01 00"))
             self.assertEqual(packet[126:],values)
 
@@ -121,6 +125,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.track("monitor",fake_track()[:-1]))["ok"])
         ok = await self.track("check")
         self.assertEqual((ok["steps"],ok["live_output"],ok["fixtures_used"]), (34,False,20))
+        self.assertEqual(ok["protected_slots"],432)
         self.assertIsNone(self.r.pending)
         self.sender.assert_not_called()
 
@@ -142,6 +147,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         wr.close()
         self.assertIsNone(self.r.active)
         self.assertEqual(self.r.frames,5)
+        track = Track(fake_track(),digest(fake_track()))
+        expected = b"".join(self.r.offline.dmx(track.sample(ms)) for ms in (0,30,30,990,60))
+        self.assertEqual(self.r.last_monitor,dict(job_id=JOB, frames=5, dmx_sha256=digest(expected),live_output=False))
         self.assertFalse(self.r.last_error)
         _,wr,ack = await self.connect(result)
         self.assertNotEqual(ack,b"+")
