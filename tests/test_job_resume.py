@@ -20,6 +20,9 @@ OLD = "show_20261210_000000_abcdef"
 @unittest.skipUnless(HAS_RUNTIME, "requires Studio runtime")
 class JobResumeTests(unittest.TestCase):
     def setUp(self):
+        # Load the shared HTTP types before patch.dict restores sys.modules.
+        # Otherwise the cached titan_client can retain a second HTTPException class.
+        from fastapi import HTTPException
         from langgraph.checkpoint.sqlite import SqliteSaver
         from langgraph.graph import StateGraph, START, END
         from langgraph.types import Send
@@ -106,6 +109,7 @@ class JobResumeTests(unittest.TestCase):
             "umx_show_studio.renderer": SimpleNamespace(render_ceiling_show=None),
         }):
             spec.loader.exec_module(self.api)
+        self.assertIs(self.api.titan_client.HTTPException, HTTPException)
 
     def test_resumes_only_marked_job_once_and_streams_during_node(self):
         import time
