@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
 import signal
 import sys
 import time
@@ -18,7 +19,9 @@ from umx_show_studio.titan import STUDIO, patch_data
 PATCH = Path(__file__).resolve().parents[1] / "context" / "downlights_zt.json"
 DESK = "192.168.22.88"
 FIXTURE = 2519
-SET = "/titan/script/2/Fixtures/PresetLevelHandle?handle_titanId=2519&level_level="
+# SetPresetLevel is absolute and independent of fader pickup. In particular,
+# the return to zero must not be subject to the hardware's matching state.
+SET = f"/titan/script/2/Fixtures/SetPresetLevel?handle_titanId={FIXTURE}&level="
 LOW = "0.04"
 
 
@@ -75,13 +78,23 @@ def restored(values: dict) -> bool:
     return values["preset"] == values["intensity"] == 0
 
 
+def set_dimmer(*, release: bool) -> None:
+    reply = request(DESK, 4430, SET + ("0" if release else LOW))
+    if re.search(rb"faulted channel|object reference not set|^\s*(?:error\b|<|false\b)",
+                 reply, re.IGNORECASE):
+        raise ValueError("控台返回异常，不能按 HTTP 状态判定调光成功")
+
+
 def pulse(lamp: dict) -> dict:
     if (lamp["number"], lamp["titan_id"], lamp["start"]) != (13, FIXTURE, 300):
         raise ValueError("只允许测试 ZT 的 13 号灯")
     idle()
-    if json.loads(request(DESK, 4430, "/titan/get/2/Show/ShowName")) != "ZT":
-        raise ValueError("控台演出已切换")
-    time.sleep(1)
+    for key, expected in (("Titan/DmxOutputEnabled", True), ("Masters/IsDeskBlackedOut", False),
+                          ("Show/ShowName", "ZT")):
+        value = json.loads(request(DESK, 4430, "/titan/get/2/" + key))
+        if type(value) is not type(expected) or value != expected:
+            raise ValueError("控台输出关闭、遮光或演出已切换")
+        time.sleep(1)
     before = inspect(lamp)
     if not restored(before):
         raise ValueError("13 号灯已经有亮度，保留现场状态")
@@ -89,7 +102,7 @@ def pulse(lamp: dict) -> dict:
     idle()
     try:
         # Even a timed-out response may have changed the dimmer. Never repeat it.
-        request(DESK, 4430, SET + LOW)
+        set_dimmer(release=False)
         time.sleep(2)
         during = inspect(lamp)
         if not all(0 <= during[k] <= 0.05 for k in ("preset", "intensity")):
@@ -99,7 +112,7 @@ def pulse(lamp: dict) -> dict:
         # Only retry an absolute zero. Do not clear, release or change any other handle.
         for attempt in range(2):
             try:
-                request(DESK, 4430, SET + "0")
+                set_dimmer(release=True)
                 time.sleep(1)
                 after = inspect(lamp)
                 if restored(after):
@@ -110,7 +123,10 @@ def pulse(lamp: dict) -> dict:
                 time.sleep(1)
         else:
             raise RuntimeError("无法确认 13 号已归零，请立即在控台核对 1.300") from None
-    return {"before": before, "during": during, "after": after, "zero_confirmed": True}
+    return {"before": before, "during": during, "after": after,
+            "level_readback": all(abs(during[k] - float(LOW)) <= 1 / 255
+                                  for k in ("preset", "intensity")),
+            "zero_readback": restored(after)}
 
 
 def main() -> None:

@@ -23,6 +23,7 @@ class ProbeTests(unittest.TestCase):
                             AdditionalDimmers=[], Cells=[], SuperId=0, IsInContextProgrammer=False,
                             Programmers=[], PresetLevel=0, Intensity=0)
         self.show = "ZT"
+        self.status = {"Titan/DmxOutputEnabled": True, "Masters/IsDeskBlackedOut": False}
         self.writes = []
         self.fail_on = False
         self.fail_off = 0
@@ -39,9 +40,11 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual((host, port), ("192.168.22.88", 4430))
         if path == "/titan/get/2/Show/ShowName":
             return json.dumps(self.show)
+        if path.startswith("/titan/get/2/"):
+            return json.dumps(self.status[path.removeprefix("/titan/get/2/")])
         if path == "/titan/fixture/2519":
             return json.dumps(dict(Information=self.fixture))
-        prefix = "/titan/script/2/Fixtures/PresetLevelHandle?handle_titanId=2519&level_level="
+        prefix = "/titan/script/2/Fixtures/SetPresetLevel?handle_titanId=2519&level="
         self.assertIn(path, (prefix + "0.04", prefix + "0"))
         level = float(path[len(prefix):])
         self.writes.append(level)
@@ -63,7 +66,27 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.writes, [0.04, 0])
         self.assertEqual(result["before"], result["after"])
         self.assertEqual(result["during"]["intensity"], 0.04)
-        self.assertTrue(result["zero_confirmed"])
+        self.assertTrue(result["zero_readback"])
+        self.assertTrue(result["level_readback"])
+
+    def test_http_200_is_not_proof_of_light(self):
+        def no_effect(*args):
+            r = self.simulate(*args)
+            self.fixture.update(PresetLevel=0, Intensity=0)
+            return r
+        with patch.object(probe, "request", side_effect=no_effect):
+            result = probe.pulse(self.lamp)
+        self.assertFalse(result["level_readback"])
+        self.assertTrue(result["zero_readback"])
+        self.assertEqual(self.writes, [0.04, 0])
+
+    def test_script_error_on_successful_http_still_resets(self):
+        def error(*args):
+            r = self.simulate(*args)
+            return b"Error: faulted channel" if args[-1].endswith("=0.04") else r
+        with patch.object(probe, "request", side_effect=error):
+            self.assertRaisesRegex(ValueError, "控台返回异常", probe.pulse, self.lamp)
+        self.assertEqual(self.writes, [0.04, 0])
 
     def test_timeout_never_repeats_nonzero(self):
         self.fail_on, self.fail_off = True, 1
@@ -82,6 +105,7 @@ class ProbeTests(unittest.TestCase):
         self.assertRaises(ValueError, probe.pulse, self.lamp)
         self.show = "ZT"
         for target, changes in (
+            (self.status, {"Titan/DmxOutputEnabled": False, "Masters/IsDeskBlackedOut": True}),
             (self.player, dict(playing=True, preparing=True, paused=True, downlight_mode="monitor")),
             (self.titan, dict(activeUns=[80], activeFogLevel=1, writeOk=False, showName="",
                               cueList80Active=True, webApiAttached=False)),
