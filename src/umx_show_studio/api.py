@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import titan_client
 from .config import CONTEXT_DIR, JOBS_DIR, LIVE_AGENT_URL, STUDIO_LAN_URL, WEB_DIR
 from .graph import build_show_studio_graph
 from .job_progress import apply_event, begin_step
@@ -383,6 +384,18 @@ def live_status() -> dict[str, Any]:
     return status
 
 
+@app.get("/api/live/downlights")
+def downlight_status() -> dict[str, Any]:
+    return titan_client.status()
+
+
+@app.post("/api/jobs/{job_id}/check-downlights")
+def check_downlights(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"show_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}", job_id):
+        raise HTTPException(400, "Invalid job_id")
+    return titan_client.transfer(JOBS_DIR / job_id, CONTEXT_DIR, "check")
+
+
 @app.post("/api/live/volume")
 def live_volume(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return _call_live_agent("POST", "/volume", body, timeout=5.0)
@@ -405,6 +418,9 @@ def live_play(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not re.fullmatch(r"show_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}", job_id):
         raise HTTPException(status_code=400, detail="Invalid job_id")
     engine = body.get("engine", "xschedule")
+    mode = body.get("downlight_mode", "off")
+    if mode not in ("off", "monitor", "titan") or (mode != "off" and engine != "xschedule"):
+        raise HTTPException(400, "筒灯联动需要 xSchedule 和有效的播放模式。")
     if engine not in ("xschedule", "legacy"):
         raise HTTPException(status_code=400, detail="Unknown playback engine")
     with _LIVE_LOCK:
@@ -418,6 +434,8 @@ def live_play(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail="Stop the current show before playing another")
         if engine == "xschedule" and not status.get("xschedule_available"):
             raise HTTPException(status_code=503, detail="xSchedule 尚未就绪。可手动选择原播放器。")
+        if mode != "off" and status.get("downlight_protocol") != titan_client.PROTOCOL:
+            raise HTTPException(503, "当前中控机尚不支持筒灯同步。")
         generation = status.get("play_generation")
         if type(generation) is not int:
             raise HTTPException(status_code=503, detail="请更新中控机播放器后再启动。")
@@ -455,6 +473,9 @@ def _prepare_live_show(job_id: str, engine: str, body: dict[str, Any], revision:
                        ("audio", job_dir / "clean_audio.wav")):
         with path.open("rb") as asset:
             req_payload[f"{name}_sha256"] = hashlib.file_digest(asset, "sha256").hexdigest()
+    mode = body.get("downlight_mode", "off")
+    if mode != "off":
+        req_payload.update(titan_client.transfer(job_dir, CONTEXT_DIR, mode, req_payload["artnet_sha256"]))
     if body.get("volume_pct") is not None:
         req_payload["volume_pct"] = float(body["volume_pct"])
     if body.get("muted") is not None:

@@ -1,6 +1,10 @@
 """Offline contract checks. No GPU, model calls, actual HTTP, audio or lights."""
 
+import gzip
 import hashlib
+import json
+import os
+import struct
 import importlib.util
 import sys
 import tempfile
@@ -18,6 +22,7 @@ JOB = "show_20261215_105021_cb9f79"
                      "requires FastAPI and python-multipart")
 class LivePlaybackTests(unittest.TestCase):
     def setUp(self):
+        import fastapi  # keep the same HTTPException class across temporary import mocks
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         base = Path(temp.name)
@@ -83,6 +88,76 @@ class LivePlaybackTests(unittest.TestCase):
             payload = self.calls[-1][2]
             self.assertEqual(set(payload), {"job_id", "engine", "play_generation", "start_sec",
                                             "audio_url", "audio_sha256", "artnet_url", "artnet_sha256"})
+
+    def install_track(self):
+        from umx_show_studio.titan import HEADER, ORDER, PATCH_SHA256, TRACK_NAME
+        self.status.update(downlight_protocol="UMXCLK01")
+        self.api.CONTEXT_DIR = ROOT / "context"
+        out = self.job / "output"
+        track = HEADER.pack(b"UMXDL001", 60, 61, 4, 5, *ORDER) + bytes([120, 23, 34, 111]) * 20 * 61
+        (out / TRACK_NAME).write_bytes(track)
+        self.art.write_bytes(gzip.compress(struct.pack("<8sIII", b"UMXART01", 60, 40, 61) + os.urandom(2000)))
+        layout = {"space": "titan_zt", "fixed": True, "rows": 4, "columns": 5,
+                  "numbers": [list(ORDER[i:i+5]) for i in range(0, 20, 5)]}
+        m = dict(job_id=JOB, mode="whole_song_v1", metrics=dict(frame_count=61),
+                 context_info=dict(frames=61), whole_program=dict(downlight_layout=layout),
+                 artifacts={"downlight_stream_url": f"/jobs/{JOB}/output/{TRACK_NAME}"},
+                 downlights=dict(format="UMXDL001", fps=60, frame_count=61, patch_sha256=PATCH_SHA256,
+                                 layout=layout, components=["r","g","b","dimmer"], live_output=False,
+                                 sha256=hashlib.sha256(track).hexdigest()))
+        (out / "show_manifest.json").write_text(json.dumps(m))
+        return out / TRACK_NAME
+
+    def test_check_only_no_audio_or_live_agent(self):
+        path = self.install_track()
+        with patch.object(self.api.titan_client, "_request", return_value=dict(
+                ok=True, steps=34, frames=61, fixtures_used=20, protected_slots=432, live_output=False, ticket="private")) as send:
+            self.assert_error(400, self.api.check_downlights, "../example")
+            result = self.api.check_downlights(JOB)
+            self.assertNotIn("ticket", result)
+            self.assertFalse(result["live_output"])
+            self.assertEqual(self.calls, [])
+            self.assertTrue(send.call_args.args[0].startswith("TRACK check " + JOB))
+            self.assertEqual(send.call_args.args[1], path.read_bytes())
+
+    def test_relay_rejects_unverified_output_or_wrong_engine(self):
+        body = {"job_id": JOB, "downlight_mode": "monitor"}
+        self.assert_error(503, self.api.live_play, body)
+        self.install_track()
+        self.assert_error(400, self.api.live_play, dict(body, engine="legacy"))
+        self.assert_error(400, self.api.live_play, dict(body, downlight_mode=True))
+        with patch.object(self.api.titan_client, "_request", return_value=dict(ok=True, ready=False)):
+            self.assert_error(409, self.api.live_play, dict(body, downlight_mode="titan"))
+        self.assertFalse(any(m == "POST" for m, _, _ in self.calls))
+
+    def test_only_validated_files_session_and_cancel(self):
+        path = self.install_track()
+        body = dict(job_id=JOB, downlight_mode="monitor", downlight_ticket="untrusted", host="untrusted")
+        with patch.object(self.api.titan_client, "_request", return_value=dict(steps=34,ticket="a"*64)) as send:
+            self.api.live_play(body)
+            req = self.calls[-1][2]
+            self.assertEqual(req["downlight_ticket"], "a"*64)
+            self.assertEqual(req["downlight_mode"], "monitor")
+            self.assertNotIn("host",req)
+            self.assertIn(req["artnet_sha256"], send.call_args.args[0])
+            self.assertEqual(send.call_args.args[1],path.read_bytes())
+            self.calls.clear()
+            send.side_effect = lambda *a: (self.api.live_stop(), dict(steps=34, ticket="b"*64))[1]
+            self.assert_error(409, self.api.live_play, body)
+            self.assertEqual([p for m,p,_ in self.calls if m == "POST"], ["/stop"])
+
+    def test_mismatch_never_staged(self):
+        path = self.install_track()
+        body = dict(job_id=JOB, downlight_mode="monitor")
+        original = path.read_bytes()
+        with patch.object(self.api.titan_client, "_request") as send:
+            path.write_bytes(original[:-1])
+            self.assert_error(409, self.api.live_play, body)
+            path.write_bytes(original)
+            self.art.write_bytes(gzip.compress(struct.pack("<8sIII", b"UMXART01", 60, 40, 62) + os.urandom(2000)))
+            self.assert_error(409, self.api.live_play, body)
+            self.assertFalse(send.called)
+            self.assertFalse(any(m == "POST" for m, _, _ in self.calls))
 
     def test_rejects_stale_player_and_overlapping_start(self):
         self.assert_error(409, self.api.live_play, {"job_id": JOB, "play_generation": 12})
