@@ -18,9 +18,10 @@ from PIL import Image
 from scipy.optimize import nnls
 
 from .config import CONTEXT_DIR, MEMBRANE_H, MEMBRANE_W, RENDER_FPS
+from .downlights import COLS, ROWS, TRACK_NAME, export_track
 from .glsl_lib import VERTEX_SHADER_SRC, build_membrane_fragment_shader
 from .membrane_routing import MEMBRANE_ROUTE
-from .whole_shader import build_whole_shader, event_texture, music_texture
+from .whole_shader import build_whole_shader, event_texture, music_texture, show_shaders
 
 logger = logging.getLogger(__name__)
 
@@ -88,13 +89,25 @@ def validate_membrane_shader(membrane_body: str, *, whole_song: bool = False) ->
         m_src = build_whole_shader(membrane_body) if whole_song else build_membrane_fragment_shader(membrane_body)
     except ValueError as exc:
         return False, str(exc)
+    return _validate_shaders({"membrane": m_src})
+
+
+def validate_show_program(program: dict[str, Any]) -> tuple[bool, str]:
+    try:
+        return _validate_shaders(show_shaders(program))
+    except ValueError as exc:
+        return False, str(exc)
+
+
+def _validate_shaders(sources: dict[str, str]) -> tuple[bool, str]:
     ctx = create_egl_context()
     try:
-        try:
-            m_prog = ctx.program(vertex_shader=VERTEX_SHADER_SRC, fragment_shader=m_src)
-            m_prog.release()
-        except Exception as e:
-            return False, f"Membrane GLSL compile error: {e}"
+        for target, source in sources.items():
+            try:
+                ctx.program(vertex_shader=VERTEX_SHADER_SRC, fragment_shader=source).release()
+            except Exception as e:
+                name = "筒灯 vec4 renderDownlight(Downlight d)" if target == "downlights" else "Membrane"
+                return False, f"{name} GLSL compile error: {e}"
         return True, ""
     finally:
         ctx.release()
@@ -125,6 +138,26 @@ def _render_frosted_membrane_bgr(mem_vis_rgb: np.ndarray, lut: dict[str, np.ndar
     return cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
 
 
+def _draw_downlights(panel: np.ndarray, frame: np.ndarray, numbers: list[list[int]]) -> None:
+    """Desk view only. Effective RGB is the colour multiplied by the independent dimmer."""
+    cv2.putText(panel, "FIXED DOWNLIGHTS    /    4 x 5", (16, 386), cv2.FONT_HERSHEY_SIMPLEX,
+                0.48, (8, 252, 218), 1, cv2.LINE_AA)
+    effective = frame[..., :3].astype("f4") * (frame[..., 3:] / 255.0)
+    for r in range(ROWS):
+        for c in range(COLS):
+            x, y = 49 + c * 70, 420 + r * 54
+            color = effective[r, c, ::-1]
+            # Fixed rings remain visible in blackout, with fixture numbers below.
+            for radius, gain in ((20, 0.09), (16, 0.23), (12, 1.0)):
+                bgr = np.maximum(color * gain, (21, 25, 33) if radius == 12 else (14, 16, 22))
+                cv2.circle(panel, (x, y), radius, tuple(bgr.tolist()), -1, cv2.LINE_AA)
+            cv2.circle(panel, (x, y), 13, (67, 75, 90), 1, cv2.LINE_AA)
+            cv2.putText(panel, str(numbers[r][c]), (x - 8, y + 28), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.37, (188, 197, 216), 1, cv2.LINE_AA)
+    cv2.putText(panel, "TITAN GRID    /    PREVIEW ONLY", (16, 634), cv2.FONT_HERSHEY_SIMPLEX,
+                0.39, (165, 176, 198), 1, cv2.LINE_AA)
+
+
 def _draw_ceiling_studio_frame(
     mem_rgba: np.ndarray,
     lut: dict[str, np.ndarray],
@@ -150,6 +183,8 @@ def _draw_ceiling_studio_frame(
     routing_lines: list[str],
     lyric_text: str,
     whole_song: bool = False,
+    downlight_frame: np.ndarray | None = None,
+    desk_numbers: list[list[int]] | None = None,
 ) -> np.ndarray:
     """Compose the studio monitor with five live instrumental meters."""
     canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -234,7 +269,8 @@ def _draw_ceiling_studio_frame(
     rx0, ry0, rw, rh = 874, 56, 378, 644
     cv2.rectangle(canvas, (rx0, ry0), (rx0 + rw, ry0 + rh), (14, 16, 22), -1)
     cv2.rectangle(canvas, (rx0, ry0), (rx0 + rw, ry0 + rh), (48, 54, 66), 1)
-    cv2.putText(canvas, "MEMBRANE INSTRUMENTS", (rx0 + 16, ry0 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (8, 252, 218), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "INSTRUMENTS" if downlight_frame is not None else "MEMBRANE INSTRUMENTS",
+                (rx0 + 16, ry0 + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (8, 252, 218), 1, cv2.LINE_AA)
 
     stage_label = "SONG PROGRESS" if whole_song else f"STAGE {progression_stage}/10 PHRASE" + (" [XFADE]" if in_crossfade else "")
     meters = [
@@ -254,6 +290,9 @@ def _draw_ceiling_studio_frame(
             cv2.rectangle(canvas, (rx0 + 16, my + 8), (rx0 + 16 + bw, my + 24), mcol, -1)
 
     cv2.line(canvas, (rx0 + 16, ry0 + 362), (rx0 + rw - 16, ry0 + 362), (40, 45, 58), 1)
+    if downlight_frame is not None:
+        _draw_downlights(canvas[ry0:ry0+rh, rx0:rx0+rw], downlight_frame, desk_numbers)
+        return canvas
     if whole_song:
         routing_lines = ["FRONT WALL  Q1-Q18", "CEILING     Z1-Z6 / LEFT / RIGHT",
                          "REAR WALL   #32", "COVES       D1 / D2"]
@@ -352,17 +391,25 @@ def render_ceiling_show(
     mem_tex_b = ctx.texture((MEMBRANE_W, MEMBRANE_H), 4)
     mem_fbo_b = ctx.framebuffer(color_attachments=[mem_tex_b])
 
-    compiled_mem: dict[str, tuple[moderngl.Program, moderngl.VertexArray]] = {}
+    compiled_passes: dict[str, tuple[moderngl.Program, moderngl.VertexArray]] = {}
     music_tex = event_tex = None
+    downlight_fbo = downlight_tex = downlight_frames = None
     try:
-        for sec in sections:
-            sid = sec["section_id"]
-            if whole_program is not None:
-                source_code = build_whole_shader(whole_program["source"])
-            else:
-                source_code = build_membrane_fragment_shader(
-                    programs_by_id[sid]["membrane_glsl_body"], legacy_vocals=legacy_vocals,
-                )
+        if whole_program is not None:
+            shaders = show_shaders(whole_program)
+            sources = {"whole_song": shaders["membrane"]}
+            if "downlights" in shaders and export_videos and not export_artnet_only:
+                sources["downlights"] = shaders["downlights"]
+                downlight_tex = ctx.texture((COLS, ROWS), 4)
+                downlight_fbo = ctx.framebuffer(color_attachments=[downlight_tex])
+                downlight_frames = np.zeros((n_frames, ROWS, COLS, 4), dtype=np.uint8)
+        else:
+            sources = {
+                sec["section_id"]: build_membrane_fragment_shader(
+                    programs_by_id[sec["section_id"]]["membrane_glsl_body"], legacy_vocals=legacy_vocals,
+                ) for sec in sections
+            }
+        for sid, source_code in sources.items():
             mp = ctx.program(vertex_shader=VERTEX_SHADER_SRC, fragment_shader=source_code)
             _set_uniform(mp, "u_blockMask", 0)
             if whole_song:
@@ -371,21 +418,23 @@ def render_ceiling_show(
                 _set_uniform(mp, "u_frameRate", float(RENDER_FPS))
                 _set_uniform(mp, "u_frameCount", n_frames)
                 if "u_music" in mp:
-                    pixels = music_texture(feats)
-                    height, width, _ = pixels.shape
-                    music_tex = ctx.texture((width, height), 4, pixels.tobytes(), dtype="f4")
-                    music_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-                    music_tex.use(location=1)
+                    if music_tex is None:
+                        pixels = music_texture(feats)
+                        height, width, _ = pixels.shape
+                        music_tex = ctx.texture((width, height), 4, pixels.tobytes(), dtype="f4")
+                        music_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+                        music_tex.use(location=1)
                     mp["u_music"].value = 1
                 if "u_events" in mp:
-                    events = event_texture(feats)
-                    height, width = events.shape
-                    event_tex = ctx.texture((width, height), 1, events.tobytes(), dtype="f4")
-                    event_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-                    event_tex.use(location=2)
+                    if event_tex is None:
+                        events = event_texture(feats)
+                        height, width = events.shape
+                        event_tex = ctx.texture((width, height), 1, events.tobytes(), dtype="f4")
+                        event_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+                        event_tex.use(location=2)
                     mp["u_events"].value = 2
             mvao = ctx.simple_vertex_array(mp, vbo, "in_pos")
-            compiled_mem[sid] = (mp, mvao)
+            compiled_passes[sid] = (mp, mvao)
     except Exception:
         ctx.release()
         raise
@@ -576,7 +625,19 @@ def render_ceiling_show(
                 u_stemVocalEcho=float(vocal_echo_arr[fi_cur]),
                 u_midVocal=float(feats["mid_vocal"][fi_cur]),
             )
-        mp_cur, mvao_cur = compiled_mem[p_sid]
+        if downlight_fbo is not None:
+            # Both passes read this exact instant, with independent RGBA outputs.
+            # OpenGL row zero is also the first row read back into the desk grid.
+            lamp_program, lamp_vao = compiled_passes["downlights"]
+            for key, value in u_map.items():
+                _set_uniform(lamp_program, key, value)
+            _set_uniform(lamp_program, "u_resolution", (float(COLS), float(ROWS)))
+            downlight_fbo.use()
+            ctx.viewport = (0, 0, COLS, ROWS)
+            ctx.clear(0.0, 0.0, 0.0, 0.0)
+            lamp_vao.render(moderngl.TRIANGLE_STRIP)
+            downlight_frames[fi_cur] = np.frombuffer(downlight_fbo.read(components=4), "u1").reshape(ROWS, COLS, 4)
+        mp_cur, mvao_cur = compiled_passes[p_sid]
         for uk, uv in u_map.items():
             _set_uniform(mp_cur, uk, uv)
         target_fbo.use()
@@ -763,6 +824,8 @@ def render_ceiling_show(
                     max(float(stem_piano_arr[fi]), float(np.max(piano_voices_arr[fi]))),
                     routing_lines_by_id.get(sid, []),
                     cur_lyric, whole_song=whole_song,
+                    downlight_frame=downlight_frames[fi] if downlight_frames is not None else None,
+                    desk_numbers=whole_program["downlight_layout"]["numbers"] if downlight_frames is not None else None,
                 )
                 prev_writer.write(mon)
             if on_frame and ((fi + 1) % RENDER_FPS == 0 or fi == n_frames - 1):
@@ -774,9 +837,12 @@ def render_ceiling_show(
             mem_writer.release()
         if prev_writer:
             prev_writer.release()
-        for mp, mvao in compiled_mem.values():
+        for mp, mvao in compiled_passes.values():
             mvao.release()
             mp.release()
+        if downlight_fbo is not None:
+            downlight_fbo.release()
+            downlight_tex.release()
         mem_fbo_b.release()
         mem_tex_b.release()
         mem_fbo.release()
@@ -950,6 +1016,10 @@ def render_ceiling_show(
                     capture.release()
                 if count != n_frames:
                     raise RuntimeError(f"{encoded.name} 含 {count} 帧，与灯光流的 {n_frames} 帧不符，已停止打包。")
+        if downlight_frames is not None:
+            section_metrics["whole_song"]["downlights"] = export_track(
+                out_dir, whole_program["downlight_layout"], downlight_frames, n_frames,
+            )
         for tmp in (mem_raw_path, prev_raw_path):
             tmp.unlink(missing_ok=True)
         exported = {
@@ -957,6 +1027,9 @@ def render_ceiling_show(
             "director_preview": str(prev_mp4),
             "artnet_stream": str(artnet_gz_path),
         }
+
+        if downlight_frames is not None:
+            exported["downlight_stream"] = str(out_dir / TRACK_NAME)
 
     # Never publish a partial frame stream if a render or either encoder fails.
     if artnet_gz is not None:

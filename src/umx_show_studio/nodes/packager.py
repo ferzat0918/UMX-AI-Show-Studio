@@ -9,6 +9,7 @@ from typing import Any
 
 from langgraph.config import get_stream_writer
 
+from ..downlights import PATCH_SHA256, TRACK_NAME
 from ..membrane_routing import MEMBRANE_ROUTE
 from ..renderer import render_ceiling_show
 from ..state import WHOLE_SONG, ShowProjectState, render_inputs
@@ -59,11 +60,25 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
         "local_paths": exported,
     }
 
+    logs = []
     if whole:
         manifest.update(
             whole_program=state["whole_program"], context_info=state["context_info"],
             metrics=metrics["whole_song"],
         )
+        if "downlight_layout" in state["whole_program"]:
+            track = metrics["whole_song"]["downlights"]
+            if (track["frame_count"] != state["context_info"]["frames"]
+                    or track["frame_count"] != metrics["whole_song"]["frame_count"]):
+                raise ValueError("筒灯、灯膜和器乐索引的帧数不一致，无法发布。")
+            manifest["audio_routing"]["downlights"] = MEMBRANE_ROUTE
+            manifest["downlights"] = {
+                "layout": state["whole_program"]["downlight_layout"], "patch_sha256": PATCH_SHA256,
+                "format": "UMXDL001", "components": ["r", "g", "b", "dimmer"],
+                "live_output": False, **track,
+            }
+            manifest["artifacts"]["downlight_stream_url"] = f"/jobs/{state['job_id']}/output/{TRACK_NAME}"
+            logs.append(f"[筒灯] 已渲染 {track['frame_count']} 帧，{track['fixtures_used']}/20 盏参与 · 仅预览")
     else:
         manifest.update(
             master_visual_score=state["master_visual_score"], section_programs=state["section_programs"],
@@ -79,7 +94,5 @@ def package_show_node(state: ShowProjectState) -> dict[str, Any]:
     return {
         "section_metrics": metrics,
         "package_manifest": manifest,
-        "logs": [
-            f"[Packager] Ceiling Membrane ShowPackage exported -> {manifest_path}"
-        ],
+        "logs": [*logs, f"[打包] 演出包已导出 · {state['job_id']}"],
     }

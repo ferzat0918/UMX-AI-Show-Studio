@@ -212,6 +212,8 @@ WHOLE_SONG = "whole_song_v1"
 
 class ShowProjectState(TypedDict, total=False):
     pipeline: str
+    include_downlights: bool
+    downlight_layout: dict[str, Any]
     references: dict[str, Any]
     song_input: dict[str, str]
     context_info: dict[str, Any]

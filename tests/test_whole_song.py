@@ -61,6 +61,19 @@ def song(root: Path, n=120, markers=19):
 
 
 class ContextTests(unittest.TestCase):
+    def test_patch_changes_are_not_silently_inferred(self):
+        from umx_show_studio import downlights
+        layout = downlights.desk_layout()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(downlights, "CONTEXT_DIR", Path(tmp)):
+            (Path(tmp) / "downlights_zt.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "配接表"):
+                downlights.desk_layout()
+            # Saved programs use their checkpointed layout, not a replacement patch.
+            self.assertEqual(downlights.check_layout(layout), list(range(32, 12, -1)))
+            layout["numbers"][0][0] = 13
+            with self.assertRaisesRegex(ValueError, "灯号"):
+                downlights.check_layout(layout)
+
     def test_entire_recording_and_every_marker_are_kept_only_as_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = song(Path(tmp), 1109)
@@ -175,6 +188,13 @@ PROGRAM = """vec3 renderShow(BlockInfo b, SurfaceCoords sc) {
     Music m = musicAt(u_time);
     if (b.id == BLK_Z3) setWhite(0.25);
     return vec3(u_time / u_duration, m.kick, b.id == BLK_Q1 ? 0.9 : 0.1);
+}"""
+
+JOINT = PROGRAM + """
+vec4 renderDownlight(Downlight d) {
+    Music m = musicAt(u_time);
+    int beat = eventsThrough(EVENT_BEAT, u_time);
+    return vec4(d.uv.x, float(d.row)/3.0, float(d.number)/32.0, 0.5*m.kick+float(beat)*0.1);
 }"""
 
 
@@ -397,7 +417,7 @@ class WholeGraphTests(unittest.TestCase):
               patch.object(graph, "acoustic_mir_node", local_analysis)):
             spec.loader.exec_module(api)
         self.addCleanup(api._GRAPH.checkpointer.conn.close)
-        self.respond(PROGRAM)
+        self.respond(JOINT)
         with patch.object(api, "_call_live_agent", side_effect=AssertionError("No live traffic")) as agent, \
                 TestClient(api.app) as client:
             result = client.post("/api/jobs", files={
@@ -408,17 +428,89 @@ class WholeGraphTests(unittest.TestCase):
             self.assertEqual(job["pipeline"], WHOLE_SONG)
             job_id = job["job_id"]
             stream = client.get(f"/api/jobs/{job_id}/events").text
-            self.assertNotRegex(stream, "song_input|dialogue|renderShow|base64|PRIVATE_LINE|synthetic_context")
+            self.assertNotRegex(stream, "song_input|dialogue|renderShow|renderDownlight|base64|PRIVATE_LINE|synthetic_context")
             self.assertIn('"status": "completed"', stream)
             result = client.get(f"/api/jobs/{job_id}").json()
-            self.assertEqual(result["manifest"]["whole_program"]["source"], PROGRAM)
+            self.assertEqual(result["manifest"]["whole_program"]["source"], JOINT)
+            self.assertTrue(result["include_downlights"])
+            self.assertEqual(result["manifest"]["downlights"]["frame_count"], 65)
+            track = result["manifest"]["artifacts"]["downlight_stream_url"]
+            samples = client.get(track).content
+            self.assertEqual(len(samples), 44 + 65 * 80)
             self.assertEqual(len(self.gateway.requests), 1)
             target = api.JOBS_DIR / job_id / "output/artnet_dmx_60fps.bin.gz"
             raw = gzip.decompress(target.read_bytes())
             target.rename(target.with_suffix(".saved"))
             api._ensure_job_artnet_and_audio(job_id)
             self.assertEqual(raw, gzip.decompress(target.read_bytes()))
+            self.assertEqual(samples, client.get(track).content)
+            # New graph from the original audio only. Neither the completed show nor its prompt
+            # should be reused. An explicit membrane-only request keeps the historical contract.
+            self.respond(PROGRAM)
+            response = client.post(f"/api/jobs/{job_id}/reprogram", data={"include_downlights": "false"})
+            self.assertEqual(response.status_code, 200)
+            fresh = response.json()["job_id"]
+            self.assertNotEqual(job_id, fresh)
+            self.assertIn('"status": "completed"', client.get(f"/api/jobs/{fresh}/events").text)
+            second = client.get(f"/api/jobs/{fresh}").json()
+            self.assertNotIn("downlights", second["manifest"])
+            self.assertEqual(second["manifest"]["whole_program"]["source"], PROGRAM)
+            self.assertEqual(second["completed_nodes"][0], "acoustic_mir")
+            self.assertEqual(len(self.gateway.requests), 2)
+            self.assertNotIn("renderDownlight", str(self.gateway.requests[1]))
+            self.assertEqual(client.get(f"/api/jobs/{job_id}").json()["manifest"], result["manifest"])
+            self.assertEqual(client.post("/api/jobs/bad/reprogram").status_code, 400)
+            self.assertEqual(client.post("/api/jobs/show_20000101_000000_abcdef/reprogram").status_code, 404)
             agent.assert_not_called()
+
+    def test_joint_grid_requires_both_functions_and_repairs_on_same_timeline(self):
+        import gzip
+        from umx_show_studio.downlights import HEADER, TRACK_NAME
+        from umx_show_studio.renderer import render_ceiling_show
+
+        self.st["include_downlights"] = True
+        self.respond(PROGRAM)  # missing downlight function
+        self.respond(JOINT)
+        self.workflow.invoke(self.st, self.cfg, interrupt_after=["compile_show"])
+        checkpoint = self.workflow.get_state(self.cfg)
+        self.assertEqual(checkpoint.next, ("program_show",))
+        self.assertIn("renderDownlight", checkpoint.values["compile_feedback"])
+        self.assertFalse((self.root / "output" / TRACK_NAME).exists())
+        result = self.workflow.invoke(None, self.cfg)
+        self.assertEqual(len(self.gateway.requests), 2)
+        first, repair = (req["input"] for _, req in self.gateway.requests)
+        self.assertEqual(first, repair[:2])
+        self.assertIn("renderDownlight", repair[-1]["content"])
+        self.assertIn("不能摇头", first[0]["content"])
+        text = first[1]["content"][-1]["text"]
+        self.assertIn("struct Downlight", text)
+        self.assertNotRegex(text, "address_raw|titan_id|DMX 线|PRIVATE_LINE")
+        grid = json.JSONDecoder().raw_decode(text)[0]["space"]["downlights"]
+        m = result["package_manifest"]
+        track = m["downlights"]
+        self.assertEqual(grid, track["layout"])
+        self.assertFalse(grid["physical_positions_verified"])
+        self.assertFalse(track["live_output"])
+        self.assertEqual(m["audio_routing"]["downlights"], MEMBRANE_ROUTE)
+        self.assertEqual(m["context_info"]["downlights"], 20)
+        self.assertEqual(track["fixtures_used"], 20)
+        raw = (self.root / "output" / TRACK_NAME).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), track["sha256"])
+        self.assertEqual(HEADER.unpack_from(raw), (b"UMXDL001", 60, 120, 4, 5, *range(32, 12, -1)))
+        data = np.frombuffer(raw, "u1", offset=HEADER.size).reshape(120, 4, 5, 4)
+        with np.load(self.st["acoustic"]["features_npz_path"]) as f:
+            beats = np.searchsorted(f["beat_times"].astype("f4"), f["t"], side="right")
+            dim = 0.5*f["stem_kick"] + 0.1*beats
+        for component, expected in enumerate([np.arange(5)/4, np.arange(4)[:, None]/3,
+                                               np.array(grid["numbers"])/32, dim[:, None, None]]):
+            self.assertLessEqual(float(np.max(np.abs(data[..., component] - expected*255))), 1)
+        # A downlight dimmer must never enter the LED W channel or change the universe layout.
+        artnet = self.root / "output/artnet_dmx_60fps.bin.gz"
+        before = gzip.decompress(artnet.read_bytes())
+        render_ceiling_show(Path(self.st["audio_path"]), Path(self.st["acoustic"]["features_npz_path"]),
+                            [], {}, {}, [], 120, self.root, export_artnet_only=True, whole_program={"source": PROGRAM})
+        self.assertEqual(before, gzip.decompress(artnet.read_bytes()))
+        self.assertEqual(raw, (self.root / "output" / TRACK_NAME).read_bytes())
 
     def test_length_stop_resumes_in_same_graph_before_any_compile(self):
         from umx_show_studio.job_progress import apply_event
@@ -532,6 +624,15 @@ class WholeGraphTests(unittest.TestCase):
                 self.st["acoustic"]["sections"], {}, {}, [], 120, self.root,
                 export_artnet_only=True, on_frame=abort, whole_program={"source": PROGRAM},
             )
+        self.assertFalse((self.root / "output/artnet_dmx_60fps.bin.gz").exists())
+        from umx_show_studio.downlights import desk_layout, TRACK_NAME
+        with self.assertRaisesRegex(RuntimeError, "simulate interruption"):
+            render_ceiling_show(
+                Path(self.st["audio_path"]), Path(self.st["acoustic"]["features_npz_path"]),
+                [], {}, {}, [], 120, self.root, on_frame=abort,
+                whole_program={"source": JOINT, "downlight_layout": desk_layout()},
+            )
+        self.assertFalse((self.root / "output" / TRACK_NAME).exists())
         self.assertFalse((self.root / "output/artnet_dmx_60fps.bin.gz").exists())
 
 

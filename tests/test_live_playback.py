@@ -74,6 +74,16 @@ class LivePlaybackTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][2]["engine"], "legacy")
         self.assertEqual(self.calls[-1][2]["start_sec"], 2.25)
 
+    def test_downlights_never_reach_live_transport(self):
+        (self.job / "output/show_manifest.json").write_text(
+            '{"downlights":{"live_output":false},"artifacts":{"downlight_stream_url":"/preview.bin"}}'
+        )
+        for engine in ("legacy", "xschedule"):
+            self.api.live_play({"job_id": JOB, "engine": engine, "downlights": True, "downlight_url": "/test"})
+            payload = self.calls[-1][2]
+            self.assertEqual(set(payload), {"job_id", "engine", "play_generation", "start_sec",
+                                            "audio_url", "audio_sha256", "artnet_url", "artnet_sha256"})
+
     def test_rejects_stale_player_and_overlapping_start(self):
         self.assert_error(409, self.api.live_play, {"job_id": JOB, "play_generation": 12})
         for field in ("playing", "preparing", "madrix_paused"):

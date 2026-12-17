@@ -50,6 +50,7 @@ const PHASE_LABEL = {
 
 function jobMeta(job) {
   if (job.status === "interrupted") return "已中断 · " + (stepLabel(job) || "未完成");
+  if (job.status === "completed" && job.artifacts?.downlight_stream_url) return "已完成 · 灯膜 + 筒灯";
   if (job.status === "completed") return job.pipeline === WHOLE_SONG ? "已完成 · 整曲" : "已完成";
   return [job.status.toUpperCase(), stepLabel(job)].filter(Boolean).join(" · ");
 }
@@ -74,16 +75,24 @@ async function refreshJobs() {
     list.appendChild(el);
   }
   if (!activeJobId && data.jobs && data.jobs.length > 0) {
-    selectJob(data.jobs[0].job_id);
+    const linked = new URLSearchParams(location.search).get("job");
+    selectJob(data.jobs.find(job => job.job_id === linked)?.job_id || data.jobs[0].job_id);
   }
 }
 
 async function selectJob(jobId) {
   activeJobId = jobId;
+  const selected = new URL(location.href);
+  selected.searchParams.set("job", jobId);
+  history.replaceState(null, "", selected);
   progressSnapshot = null;
   disconnected = false;
   document.getElementById("jobProgress").classList.add("hidden");
   currentManifest = null;
+  resetDownlights();
+  document.getElementById("previewVideo").pause();
+  document.getElementById("studioBody").classList.add("hidden");
+  document.getElementById("reprogram").classList.add("hidden");
   renderLiveControls();
   if (eventSource) { eventSource.close(); eventSource = null; }
   const res = await fetch(`/api/jobs/${jobId}`);
@@ -141,7 +150,9 @@ function renderProgress() {
   const summary = [];
   if (whole && context) {
     summary.push(context.has_audio ? "完整伴奏" : "器乐数据", context.tracks + (context.indexed ? " 路器乐索引" : " 路轨迹"),
-      context.blocks + " 块灯膜", context.markers + " 个声学参考标记");
+      context.blocks + " 块灯膜");
+    if (context.downlights) summary.push(context.downlights + " 盏固定筒灯");
+    summary.push(context.markers + " 个声学参考标记");
     if (context.indexed) {
       summary.push("按需查询 " + context.lookups + " 次");
       if (context.lookup_errors) summary.push("查询参数需修正 " + context.lookup_errors + " 次");
@@ -210,6 +221,7 @@ function renderJobStatus(job) {
   document.getElementById("jobTitle").textContent = `${job.filename || job.job_id}  (${job.job_id})`;
   const badge = document.getElementById("jobBadge");
   const running = ["queued", "running"].includes(job.status);
+  document.getElementById("reprogram").classList.toggle("hidden", running || !job.audio_url);
   badge.textContent = job.status === "interrupted" ? "已中断" : (job.status || "IDLE").toUpperCase();
   badge.className = "badge " + (job.status === "completed" ? "green" : running ? "purple" : "danger");
 
@@ -234,6 +246,154 @@ function renderJobStatus(job) {
     logs.textContent = text;
     if (follow) logs.scrollTop = logs.scrollHeight;
   }
+}
+
+// The inspector reads the logical track only. It never talks to a playback endpoint.
+let deskSession;
+const deskEl = id => document.getElementById(id);
+
+function resetDownlights() {
+  deskSession?.abort();
+  deskSession = null;
+  const panel = deskEl("downlightInspector");
+  panel.open = false;
+  panel.classList.add("hidden");
+  deskEl("downlightBody").classList.add("hidden");
+  deskEl("downlightNotice").classList.add("hidden");
+  deskEl("downlightDownload").removeAttribute("href");
+  deskEl("deskGrid").replaceChildren();
+}
+
+function setupDownlights(manifest, video) {
+  resetDownlights();
+  const track = manifest.downlights;
+  deskEl("previewHeading").textContent = track ? "PREVIEW // 灯膜 + 固定筒灯 · 60 fps" : "PREVIEW // 灯膜预览 · 60 fps";
+  if (!track) return;
+  deskEl("downlightNotice").classList.remove("hidden");
+  const panel = deskEl("downlightInspector");
+  panel.classList.remove("hidden");
+  deskEl("downlightSummary").textContent = track.fixtures_used + " / 20 盏参与 · 控台视图 · 仅预览";
+  const session = deskSession = new AbortController();
+  const { signal } = session;
+  let started = false;
+  panel.addEventListener("toggle", async () => {
+    if (started || !panel.open) return;
+    started = true;
+    const status = deskEl("downlightStatus");
+    status.textContent = "正在读取筒灯轨道…";
+    try {
+      const url = new URL(manifest.artifacts.downlight_stream_url, location.href);
+      if (url.origin !== location.origin || url.pathname !== "/jobs/" + manifest.job_id + "/output/downlights_60fps.bin")
+        throw new Error("工程地址不匹配");
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw new Error("轨道文件不可用");
+      const buffer = await response.arrayBuffer();
+      if (signal.aborted) return;
+      const header = new DataView(buffer);
+      const numbers = track.layout.numbers.flat();
+      const magic = new TextDecoder().decode(buffer.slice(0, 8));
+      if (magic !== "UMXDL001" || track.format !== magic || numbers.length !== 20 ||
+          header.getUint32(8, true) !== track.fps || track.fps !== 60 ||
+          header.getUint32(12, true) !== track.frame_count || track.frame_count !== manifest.metrics.frame_count ||
+          header.getUint32(16, true) !== 4 || header.getUint32(20, true) !== 5 ||
+          numbers.some((n, i) => header.getUint8(24 + i) !== n) ||
+          buffer.byteLength !== 44 + 80 * track.frame_count) throw new Error("灯号、格式或帧数不匹配");
+      bindDesk(video, panel, signal, new Uint8Array(buffer, 44), numbers, track);
+      deskEl("downlightDownload").href = url.href;
+      deskEl("downlightBody").classList.remove("hidden");
+      status.textContent = "";
+    } catch (error) {
+      if (signal.aborted) return;
+      started = false;
+      status.textContent = "筒灯轨道读取失败，收起再展开可重试。视频预览仍可用。";
+    }
+  }, { signal });
+}
+
+function bindDesk(video, panel, signal, samples, numbers, track) {
+  const slider = deskEl("lampSeek");
+  const last = track.frame_count - 1;
+  slider.max = last;
+  let selected = 0, frame = -1;
+  const buttons = numbers.map((number, index) => {
+    const button = document.createElement("button");
+    button.textContent = number;
+    button.setAttribute("aria-label", "控台 " + number + " 号筒灯");
+    button.addEventListener("click", () => selectLamp(index), { signal });
+    return button;
+  });
+  deskEl("deskGrid").replaceChildren(...buttons);
+  function rgb(offset) {
+    const scale = samples[offset + 3] / 255;
+    return [0, 1, 2].map(i => Math.round(samples[offset + i] * scale));
+  }
+  function paint(index) {
+    frame = Math.max(0, Math.min(last, index));
+    slider.value = frame;
+    let count = 0;
+    buttons.forEach((button, i) => {
+      const color = rgb(frame * 80 + i * 4);
+      if (Math.max(...color)) count++;
+      button.style.setProperty("--beam", "rgb(" + color.join(",") + ")");
+    });
+    const offset = frame * 80 + selected * 4;
+    const color = samples.slice(offset, offset + 3).join(", ");
+    deskEl("lampValue").textContent = "RGB " + color + " · 调光 " + Math.round(samples[offset + 3] / 2.55) + "%";
+    deskEl("lampFrame").textContent = (frame / track.fps).toFixed(3) + " s · 第 " + (frame + 1) + " 帧 · " + count + " 盏亮";
+    deskEl("prevFrame").disabled = frame === 0;
+    deskEl("nextFrame").disabled = frame === last;
+  }
+  function selectLamp(i) {
+    selected = i;
+    buttons.forEach((btn, n) => btn.setAttribute("aria-pressed", String(n === i)));
+    deskEl("lampNumber").textContent = "筒灯 " + numbers[i];
+    const canvas = deskEl("lampTimeline");
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Preserve short hits by selecting the brightest frame in each horizontal bin.
+    for (let x = 0; x < canvas.width; x++) {
+      const start = Math.floor(x * track.frame_count / canvas.width);
+      const end = Math.floor((x + 1) * track.frame_count / canvas.width);
+      let color = rgb(start * 80 + i * 4);
+      for (let f = start + 1; f < end; f++) {
+        const next = rgb(f * 80 + i * 4);
+        if (Math.max(...next) > Math.max(...color)) color = next;
+      }
+      const height = Math.round(canvas.height * Math.max(...color) / 255);
+      ctx.fillStyle = "rgb(" + color.join(",") + ")";
+      ctx.fillRect(x, canvas.height - height, 1, height);
+    }
+    paint(frame < 0 ? Math.floor(video.currentTime * track.fps) : frame);
+  }
+  function seek(index) {
+    video.pause();
+    paint(index);
+    video.currentTime = frame / track.fps;
+  }
+  slider.addEventListener("input", () => seek(Number(slider.value)), { signal });
+  deskEl("prevFrame").addEventListener("click", () => seek(frame - 1), { signal });
+  deskEl("nextFrame").addEventListener("click", () => seek(frame + 1), { signal });
+  function sync(time) {
+    const current = Math.floor(time * track.fps + 0.0001);
+    if (panel.open && frame !== current) paint(current);
+  }
+  for (const event of ["seeked", "ended", "loadedmetadata"]) {
+    video.addEventListener(event, () => sync(video.currentTime), { signal });
+  }
+  panel.addEventListener("toggle", () => sync(video.currentTime), { signal });
+  if (video.requestVideoFrameCallback) {
+    let handle;
+    const next = (_, meta) => {
+      if (signal.aborted) return;
+      if (!video.seeking && !video.paused) sync(meta.mediaTime);
+      handle = video.requestVideoFrameCallback(next);
+    };
+    handle = video.requestVideoFrameCallback(next);
+    signal.addEventListener("abort", () => video.cancelVideoFrameCallback(handle), { once: true });
+  } else {
+    video.addEventListener("timeupdate", () => sync(video.currentTime), { signal });
+  }
+  selectLamp(0);
 }
 
 function manifestLayout(whole) {
@@ -264,9 +424,10 @@ function showWholeProgram(m) {
     ["输入", (ctx.has_audio ? "完整伴奏 · " : "") + ctx.tracks + (ctx.indexed ? " 路器乐索引" : " 路器乐轨迹")],
     ["渲染", ctx.frames?.toLocaleString("zh-CN") + " 帧 · 全曲连续"],
     ["空间", ctx.blocks + " 块灯膜 · 4,459 颗 RGBW 灯珠"],
-    ["联动", "灯膜使用器乐，人声与歌词留给 LED"],
+    ["联动", (m.downlights ? "灯膜和筒灯" : "灯膜") + "使用器乐，人声与歌词留给 LED"],
     ["创作", [program.model, "同一对话 " + ctx.turns + " 轮", "编译修正 " + program.repairs + " 次"].join(" · ")],
   ];
+  if (m.downlights) rows.splice(4, 0, ["筒灯", "4 排 × 5 列 · 固定方向 · 逐灯 RGB 和亮度"]);
   if (ctx.indexed) {
     rows.push(["按需查询", ctx.lookups + " 次 · 返回 " + ctx.lookup_chars.toLocaleString("zh-CN") + " 字符"]);
     if (ctx.turns > 1 && Number.isFinite(ctx.first_input_tokens)) {
@@ -285,7 +446,7 @@ function showWholeProgram(m) {
   document.getElementById("scoreBox").textContent = program.notes || "本次只提交了整曲源码。";
   document.getElementById("sectionTabs").replaceChildren();
   document.getElementById("sectionMeta").textContent = [
-    "GPU 编译通过", "平均覆盖 " + metrics.spatial_coverage_mean_pct + "%",
+    m.downlights ? "灯膜和筒灯 GPU 编译通过" : "GPU 编译通过", "灯膜平均覆盖 " + metrics.spatial_coverage_mean_pct + "%",
     "平均亮度 " + (metrics.whole_ceiling_mean_luma * 100).toFixed(1) + "%",
     "平均帧间亮度变化 " + (metrics.mean_optical_flux * 100).toFixed(2) + "%",
   ].join("  ·  ");
@@ -307,6 +468,7 @@ function renderManifest(m) {
 
   const video = document.getElementById("previewVideo");
   video.src = m.artifacts.director_preview_url;
+  setupDownlights(m, video);
 
   // Render WaveSurfer with colored Intro / Riser / Drop regions
   if (wavesurfer) { wavesurfer.destroy(); wavesurfer = null; }
@@ -410,17 +572,34 @@ function showSectionCode(sid) {
     JSON.stringify(met, null, 2);
 }
 
-document.getElementById("audioInput").addEventListener("change", async (e) => {
+async function startShow(file) {
+  const withLights = document.getElementById("includeDownlights").checked;
+  if (!file && !confirm(`从原始音频重新分析并编排${withLights ? "灯膜和 20 盏固定筒灯" : "灯膜"}？将创建新工程，保留当前版本。不会启动现场播放。`)) return;
+  const retry = document.getElementById("reprogram");
+  const input = document.getElementById("audioInput");
+  retry.disabled = input.disabled = true;
+  try {
+    const fd = new FormData();
+    if (file) fd.append("file", file);
+    fd.append("include_downlights", String(withLights));
+    const path = file ? "/api/jobs" : `/api/jobs/${activeJobId}/reprogram`;
+    const res = await fetch(path, { method: "POST", body: fd });
+    const job = await res.json();
+    if (!res.ok || !job.job_id) throw new Error(job.detail || "工程创建失败");
+    await selectJob(job.job_id);
+  } catch (error) {
+    alert("请检查工程列表 · " + error.message);
+  } finally {
+    retry.disabled = input.disabled = false;
+    input.value = "";
+  }
+}
+
+document.getElementById("audioInput").addEventListener("change", e => {
   const file = e.target.files[0];
-  if (!file) return;
-  const fd = new FormData();
-  fd.append("file", file);
-  const res = await fetch("/api/jobs", { method: "POST", body: fd });
-  const job = await res.json();
-  e.target.value = "";
-  await refreshJobs();
-  selectJob(job.job_id);
+  if (file) startShow(file);
 });
+document.getElementById("reprogram").onclick = () => startShow();
 
 document.getElementById("btnTopology").onclick = () => document.getElementById("topoModal").classList.remove("hidden");
 document.getElementById("closeTopo").onclick = () => document.getElementById("topoModal").classList.add("hidden");
@@ -472,7 +651,7 @@ function renderLiveControls() {
   livePause.disabled = !st?.playing || !!pendingCommand;
   liveSeek.disabled = livePause.disabled || st.job_id !== activeJobId || !currentManifest;
   liveStop.disabled = stopping || (online && !active && !pendingCommand);
-  livePlay.textContent = preparing ? "正在准备…" : "▶ 现场播放本秀";
+  livePlay.textContent = preparing ? "正在准备…" : currentManifest?.downlights ? "▶ 现场仅播放灯膜" : "▶ 现场播放本秀";
   liveStop.textContent = stopping ? "正在停止…" : preparing ? "取消启动" : "停止并交还 MADRIX";
   livePause.textContent = st?.paused ? "继续" : "暂停";
   const player = isXS ? "xSchedule" : "原直推";

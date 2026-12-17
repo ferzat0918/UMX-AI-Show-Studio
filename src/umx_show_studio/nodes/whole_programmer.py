@@ -9,7 +9,7 @@ from typing import Any
 
 from ..llm_utils import invoke_program
 from ..music_index import LOOKUP_TOOL, MusicIndex
-from ..renderer import validate_membrane_shader
+from ..renderer import validate_show_program
 from ..state import ShowProjectState
 from ..whole_context import accompaniment
 
@@ -74,11 +74,14 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
             "logs": [f"[整曲] 第 {turn} 轮达到单次输出上限，保留原对话续写"],
         }
     source, notes = source_and_notes(partial + text)
+    program = {
+        "source": source, "notes": notes, "model": initial["model"], "effort": initial["effort"],
+        "repairs": len(state.get("rejected_programs", [])), "compiled": False,
+    }
+    if layout := state.get("downlight_layout"):
+        program["downlight_layout"] = layout
     return {
-        "whole_program": {
-            "source": source, "notes": notes, "model": initial["model"], "effort": initial["effort"],
-            "repairs": len(state.get("rejected_programs", [])), "compiled": False,
-        },
+        "whole_program": program,
         "context_info": info, "dialogue": dialogue, "partial_reply": "", "compile_feedback": "", "lookup_pending": False,
         "logs": [f"[整曲] 第 {turn} 轮收到完整回答，源码 {len(source)} 字符"],
     }
@@ -86,11 +89,12 @@ def program_show_node(state: ShowProjectState) -> dict[str, Any]:
 
 def compile_show_node(state: ShowProjectState) -> dict[str, Any]:
     program = state["whole_program"]
-    ok, error = validate_membrane_shader(program["source"], whole_song=True)
+    ok, error = validate_show_program(program)
     if ok:
         return {
             "whole_program": {**program, "compiled": True}, "compile_feedback": "",
-            "logs": ["[编译] 整曲 GLSL 已通过 GPU 编译"],
+            "logs": ["[编译] 灯膜与 20 盏固定筒灯已通过 GPU 编译" if "downlight_layout" in program
+                     else "[编译] 整曲 GLSL 已通过 GPU 编译"],
         }
     digest = hashlib.sha256(program["source"].strip().encode()).hexdigest()
     rejected = state.get("rejected_programs", [])

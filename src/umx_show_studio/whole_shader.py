@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Mapping
+from typing import Any, Mapping
 
 import numpy as np
 
+from .downlights import check_layout
 from .glsl_lib import GEOMETRY_CONSTANTS, GEOMETRY_GLSL
 
 # The same table defines the context traces and the exact GPU texture layout.
@@ -137,6 +138,28 @@ void setWhite(float value) { umxWhite = value; } // optional, independent W emit
 
 WHOLE_PREAMBLE = _HEADER + _EVENT_API + GEOMETRY_CONSTANTS + GEOMETRY_GLSL
 
+DOWNLIGHT_API = """
+// Fixed lights. Row 0 is at the top of the console grid, column 0 at the left.
+// uv = (col/4, row/3). No physical orientation, motion, zoom or DMX channels.
+struct Downlight {
+    int row, col, number;
+    vec2 uv;
+};
+// Implement vec4 renderDownlight(Downlight d) returning (red,green,blue,dimmer).
+"""
+
+_DOWNLIGHT_MAIN = """
+void main() {
+    const int deskNumbers[20] = int[20](NUMBERS);
+    ivec2 cell = ivec2(gl_FragCoord.xy);
+    Downlight d = Downlight(cell.y, cell.x, deskNumbers[cell.y*5+cell.x], vec2(cell)/vec2(4.0,3.0));
+    vec4 sampleValue = renderDownlight(d);
+    fragColor = vec4(0.0);
+    if (any(isnan(sampleValue)) || any(isinf(sampleValue))) return;
+    fragColor = clamp(sampleValue, 0.0, 1.0);
+}
+"""
+
 _EPILOGUE = """
 void main() {
     ivec2 px = ivec2(gl_FragCoord.xy);
@@ -152,10 +175,24 @@ void main() {
 """
 
 
-def build_whole_shader(source: str) -> str:
+def build_whole_shader(source: str, *, joint: bool = False, grid: dict[str, Any] | None = None) -> str:
     code = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
     # Reserve the disconnected legacy channels, without rejecting an instrumental
     # helper named "voice" or a piano part called "voicing".
     if re.search(r"\b(?:u_midVocal|u_stemVocal(?:Echo)?|zVocalBreath)\b", code):
-        raise ValueError("灯膜使用器乐轨迹。人声与歌词通道已单独留给 LED。")
-    return WHOLE_PREAMBLE + "\n#line 1\n" + source + "\n" + _EPILOGUE
+        raise ValueError("灯膜和筒灯使用器乐轨迹。人声与歌词通道已单独留给 LED。")
+    main = _EPILOGUE
+    if grid is not None:
+        main = _DOWNLIGHT_MAIN.replace("NUMBERS", ",".join(map(str, check_layout(grid))))
+    api = DOWNLIGHT_API if joint or grid is not None else ""
+    return WHOLE_PREAMBLE + api + "\n#line 1\n" + source + "\n" + main
+
+
+def show_shaders(program: dict[str, Any]) -> dict[str, str]:
+    """Compile the same two targets at validation and export. Old shaders stay byte-identical."""
+    grid = program.get("downlight_layout")
+    source = program["source"]
+    result = {"membrane": build_whole_shader(source, joint=grid is not None)}
+    if grid is not None:
+        result["downlights"] = build_whole_shader(source, grid=grid)
+    return result

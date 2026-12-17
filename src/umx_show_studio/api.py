@@ -19,9 +19,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -138,6 +138,7 @@ def _run_job_thread(job_id: str, audio_path: Path | None, job_dir: Path) -> None
         else:
             initial = {
                 "job_id": job_id, "pipeline": WHOLE_SONG, "audio_path": str(audio_path), "output_dir": str(job_dir),
+                "include_downlights": _JOBS[job_id].get("include_downlights", False),
                 "logs": [f"[Studio] Started LangGraph show programming job {job_id}"],
             }
             first_node = "acoustic_mir"
@@ -215,31 +216,33 @@ def list_jobs() -> dict[str, Any]:
     return {"jobs": items}
 
 
-@app.post("/api/jobs")
-async def create_job(file: UploadFile = File(...)) -> dict[str, Any]:
-    orig_name = file.filename or "track.mp3"
+AUDIO_EXTENSIONS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac")
+
+
+def _start_new_show(audio: BinaryIO, orig_name: str, include_downlights: bool) -> dict[str, Any]:
     ext = Path(orig_name).suffix.lower() or ".mp3"
-    if ext not in (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac"):
+    if ext not in AUDIO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Unsupported audio format: {ext}")
 
     job_id = f"show_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     job_dir = JOBS_DIR / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=False)
     audio_path = job_dir / f"input_audio{ext}"
 
     with audio_path.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+        shutil.copyfileobj(audio, f)
 
     record = {
         "job_id": job_id,
         "filename": orig_name,
         "pipeline": WHOLE_SONG,
+        "include_downlights": include_downlights,
         "status": "queued",
         "current_node": "queued",
         "completed_nodes": [],
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
-        "logs": [f"[Studio] Uploaded '{orig_name}' ({audio_path.stat().st_size} bytes)"],
+        "logs": [f"[Studio] {orig_name} · " + ("灯膜和 20 盏固定筒灯从头编排" if include_downlights else "仅编排灯膜")],
         "audio_url": f"/jobs/{job_id}/input_audio{ext}",
     }
     with _JOBS_LOCK:
@@ -249,6 +252,30 @@ async def create_job(file: UploadFile = File(...)) -> dict[str, Any]:
     t = threading.Thread(target=_run_job_thread, args=(job_id, audio_path, job_dir), daemon=True)
     t.start()
     return _job_snapshot(job_id)
+
+
+@app.post("/api/jobs")
+def create_job(file: UploadFile = File(...), include_downlights: bool = Form(True)) -> dict[str, Any]:
+    return _start_new_show(file.file, file.filename or "track.mp3", include_downlights)
+
+
+@app.post("/api/jobs/{job_id}/reprogram")
+def reprogram(job_id: str, include_downlights: bool = Form(True)) -> dict[str, Any]:
+    """Reuse only the original upload. A fresh job ID means a new graph, analysis and conversation."""
+    if not re.fullmatch(r"show_\d{8}_\d{6}_[a-f0-9]{6}", job_id):
+        raise HTTPException(status_code=400, detail="工程编号无效")
+    with _JOBS_LOCK:
+        record = _JOBS.get(job_id)
+        if not record:
+            raise HTTPException(status_code=404, detail="找不到原工程")
+        name = record["filename"]
+    ext = Path(name).suffix.lower() or ".mp3"
+    folder = JOBS_DIR / job_id
+    path = folder / f"input_audio{ext}"
+    if ext not in AUDIO_EXTENSIONS or folder.is_symlink() or path.is_symlink() or not path.is_file():
+        raise HTTPException(status_code=404, detail="原始音频不可用，请重新上传")
+    with path.open("rb") as audio:
+        return _start_new_show(audio, name, include_downlights)
 
 
 @app.get("/api/jobs/{job_id}")

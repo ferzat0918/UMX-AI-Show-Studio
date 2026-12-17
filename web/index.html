@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UMX AI SHOW STUDIO // 生成式演出编程工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261216_whole1" />
+  <link rel="stylesheet" href="/styles.css?v=20261217_fixed1" />
   <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
   <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
 </head>
@@ -13,13 +13,14 @@
     <div class="brand">
       <span class="accent-bar"></span>
       <div>
-        <h1>UMX AI SHOW STUDIO // 展厅灯膜编程工作台</h1>
-        <p class="sub">GPT-6.3 Astra · 整曲编程 · 29 块灯膜 · 4,459 颗 RGBW 灯珠</p>
+        <h1>UMX AI SHOW STUDIO // 展厅灯光编程工作台</h1>
+        <p class="sub">GPT-6.3 Astra · 整曲编程 · 29 块灯膜 · 20 盏固定筒灯</p>
       </div>
     </div>
     <div class="upload-bar">
+      <label class="lighting-option"><input type="checkbox" id="includeDownlights" checked /> 同时编排筒灯</label>
       <label class="file-btn">
-        <input type="file" id="audioInput" accept=".mp3,.wav,.flac,.m4a,.ogg" />
+        <input type="file" id="audioInput" accept=".mp3,.wav,.flac,.m4a,.ogg,.aac" />
         <span>+ 上传歌曲开始 AI 编排</span>
       </label>
       <button id="btnTopology" class="btn-outline">29 块灯膜布置图</button>
@@ -36,6 +37,7 @@
       <div id="pipelineBanner" class="card pipeline-card hidden">
         <div class="card-head">
           <span id="jobTitle" class="mono bold">等待上传歌曲...</span>
+          <button id="reprogram" class="btn-outline hidden">从头重新编排</button>
           <span id="jobBadge" class="badge">IDLE</span>
         </div>
         <div id="pipelineSteps" class="pipeline-steps"></div>
@@ -58,6 +60,7 @@
             <span id="liveStatusBadge" class="badge">CONNECTING...</span>
           </div>
           <div class="live-controls">
+            <div id="downlightNotice" class="hidden">现场只播放灯膜。筒灯轨道仅供预览，实灯位置与通道待核对。</div>
             <div class="live-btn-row">
               <label for="liveEngine" class="mono small">播放器</label>
               <select id="liveEngine" disabled>
@@ -101,7 +104,7 @@
         <!-- Synchronized 60fps Frosted Ceiling Membrane Monitor + WaveSurfer -->
         <div class="card">
           <div class="card-head">
-            <span class="mono bold">PREVIEW // 灯膜预览 · 60 fps</span>
+            <span id="previewHeading" class="mono bold">PREVIEW // 灯膜预览 · 60 fps</span>
             <span id="criticBadge" class="badge green"></span>
           </div>
           <video id="previewVideo" controls playsinline class="preview-video"></video>
@@ -109,6 +112,30 @@
             <div id="waveCaption" class="mono small muted">WAVESURFER TIMELINE // 点击彩色段落块直接跳转并查看该段 AI 原生编写的天幕 GLSL 分块代码</div>
             <div id="waveform"></div>
           </div>
+          <details id="downlightInspector" class="hidden">
+            <summary><strong>固定筒灯 · 逐灯查看</strong> <span id="downlightSummary"></span></summary>
+            <div id="downlightStatus" role="status"></div>
+            <div id="downlightBody" class="hidden">
+              <div id="deskGrid" aria-label="4 排 5 列，按控台灯号排列"></div>
+              <div class="downlight-detail">
+                <div class="lamp-readout">
+                  <strong id="lampNumber"></strong>
+                  <span id="lampValue" class="mono"></span>
+                </div>
+                <div class="lamp-strip">
+                  <canvas id="lampTimeline" width="1024" height="48" aria-hidden="true"></canvas>
+                  <input type="range" id="lampSeek" min="0" step="1" value="0" aria-label="按帧查看筒灯轨道" />
+                </div>
+                <div class="lamp-transport">
+                  <button class="btn-outline" id="prevFrame">上一帧</button>
+                  <button class="btn-outline" id="nextFrame">下一帧</button>
+                  <span class="mono" id="lampFrame"></span>
+                </div>
+                <p>点选灯号查看整曲变化，拖动色条定位到预览画面。行列按 Titan 控台排列，现场方向待核对。</p>
+                <a id="downlightDownload" download>下载筒灯轨道 · BIN</a>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- Cultural Dossier + Master Visual Score -->
@@ -157,6 +184,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261216_index1"></script>
+  <script src="/app.js?v=20261217_fixed1"></script>
 </body>
 </html>
