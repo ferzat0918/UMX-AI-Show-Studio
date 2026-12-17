@@ -260,6 +260,11 @@ function resetDownlights() {
   panel.classList.add("hidden");
   deskEl("downlightBody").classList.add("hidden");
   deskEl("downlightNotice").classList.add("hidden");
+  deskEl("downlightMode").value = "off";
+  deskEl("titanCheck").textContent = "";
+  deskEl("titanCheck").className = "";
+  relayState = null;
+  checkingTrack = false;
   deskEl("downlightDownload").removeAttribute("href");
   deskEl("deskGrid").replaceChildren();
 }
@@ -270,9 +275,10 @@ function setupDownlights(manifest, video) {
   deskEl("previewHeading").textContent = track ? "PREVIEW // 灯膜 + 固定筒灯 · 60 fps" : "PREVIEW // 灯膜预览 · 60 fps";
   if (!track) return;
   deskEl("downlightNotice").classList.remove("hidden");
+  pollRelay();
   const panel = deskEl("downlightInspector");
   panel.classList.remove("hidden");
-  deskEl("downlightSummary").textContent = track.fixtures_used + " / 20 盏参与 · 控台视图 · 仅预览";
+  deskEl("downlightSummary").textContent = track.fixtures_used + " / 20 盏参与 · 控台视图";
   const session = deskSession = new AbortController();
   const { signal } = session;
   let started = false;
@@ -609,6 +615,99 @@ document.getElementById("closeTopo").onclick = () => document.getElementById("to
 const liveElement = id => document.getElementById(id);
 const engineSelect = liveElement("liveEngine");
 const livePlay = liveElement("btnLivePlay");
+const downlightMode = liveElement("downlightMode");
+const checkTrack = liveElement("checkDownlights");
+let relayState = null;
+let checkingTrack = false;
+
+async function pollRelay() {
+  const job = activeJobId;
+  if (!currentManifest?.downlights) return;
+  try {
+    const r = await fetch("/api/live/downlights", { cache: "no-store", signal: AbortSignal.timeout(1600) });
+    const state = r.ok ? await r.json() : null;
+    if (job === activeJobId) relayState = state;
+  } catch {
+    if (job === activeJobId) relayState = null;
+  }
+  renderLiveControls();
+}
+
+function renderRelay(st, busy, isXS) {
+  const supported = st?.ok && st.downlight_protocol === "UMXCLK01" && isXS && st.xschedule_available;
+  const available = supported && relayState?.ok;
+  const verified = available && relayState.ready === true;
+  const actual = st?.playing && st.job_id === activeJobId ? st.downlight_mode : null;
+  if (actual) {
+    downlightMode.value = actual;
+    downlightMode.dataset.playback = "1";
+  } else if (downlightMode.dataset.playback) {
+    downlightMode.value = "off";
+    delete downlightMode.dataset.playback;
+  }
+  const selection = downlightMode.value;
+  const invalid = selection !== "off" && (!available || (selection === "titan" && !verified));
+  downlightMode.disabled = busy || (!available && selection === "off") || checkingTrack;
+  downlightMode.querySelector('[value="monitor"]').disabled = !available;
+  downlightMode.querySelector('[value="titan"]').disabled = !verified;
+  checkTrack.disabled = busy || !relayState?.ok || relayState.mode !== "off" || checkingTrack;
+  checkTrack.textContent = checkingTrack ? "正在校验…" : "校验筒灯轨道";
+  const state = liveElement("titanState");
+  const running = actual && actual !== "off";
+  const matched = running && relayState?.mode === actual && relayState?.job_id === activeJobId;
+  state.className = invalid || (running && !matched) ? "danger" : "";
+  if (running) {
+    state.textContent = matched ? (actual === "monitor" ? "同步验算中" : "老虎控台输出中") +
+      " · 已收 " + relayState.frames.toLocaleString() + " 帧 · 当前 " + relayState.lit + " 盏" : "等待网关确认同步状态";
+  } else if (!relayState?.ok) {
+    state.textContent = "筒灯网关未连接";
+  } else {
+    const desk = relayState.attached ? "ZT 已连接" : "ZT 未连接";
+    state.textContent = desk + (verified ? " · 实灯可用" : " · 实灯关闭");
+    if (relayState.last_error) {
+      state.textContent += " · " + relayState.last_error;
+      state.className = "danger";
+    }
+  }
+  liveElement("titanHint").textContent =
+    running ? (actual === "monitor" ? "现场只播放灯膜和音乐，筒灯仅在网关验算。" : "固定筒灯与灯膜共用播放进度。") :
+    invalid ? "当前模式不可用，请选择不联动或等待网关恢复。" :
+    !isXS ? "筒灯同步需要 xSchedule。原直推仅播放灯膜和音乐。" :
+    selection === "monitor" ? "现场播放会启动灯膜和音乐，筒灯只在网关验算。" :
+    selection === "titan" ? "现场播放会启动灯膜、音乐和 20 盏固定筒灯。" :
+    "单独校验不会播放音乐或开灯。现场播放默认只启动灯膜和音乐。";
+  return invalid || checkingTrack;
+}
+
+checkTrack.onclick = async () => {
+  if (checkTrack.disabled || !currentManifest?.downlights) return;
+  const manifest = currentManifest;
+  const result = liveElement("titanCheck");
+  checkingTrack = true;
+  result.className = "";
+  result.textContent = "";
+  renderLiveControls();
+  try {
+    const r = await fetch("/api/jobs/" + activeJobId + "/check-downlights", {
+      method: "POST", signal: AbortSignal.timeout(18000),
+    });
+    const data = await r.json();
+    if (currentManifest !== manifest) return;
+    if (!r.ok || !data.ok || data.live_output !== false) throw new Error(data.detail || "未取得校验结果");
+    result.textContent = "校验通过 · " + data.fixtures_used + "/20 盏参与 · " + data.frames.toLocaleString() +
+      " 帧 → " + data.steps.toLocaleString() + " 个播放帧 · 其余 " + data.protected_slots + " 路保持为零 · 未发送灯光";
+  } catch (e) {
+    if (currentManifest !== manifest) return;
+    result.className = "danger";
+    result.textContent = "校验失败 · " + e.message;
+  } finally {
+    if (currentManifest === manifest) {
+      checkingTrack = false;
+      renderLiveControls();
+    }
+  }
+};
+downlightMode.onchange = () => { liveError = ""; renderLiveControls(); };
 const livePause = liveElement("btnLivePause");
 const liveSeek = liveElement("btnLiveSyncSeek");
 const liveStop = liveElement("btnLiveStop");
@@ -647,11 +746,14 @@ function renderLiveControls() {
   const isXS = engineSelect.value === "xschedule";
   const unavailable = online && isXS && !st.xschedule_available && !active;
   engineSelect.disabled = !online || busy;
-  livePlay.disabled = !online || busy || !activeJobId || !currentManifest || unavailable;
+  const invalidMode = currentManifest?.downlights && renderRelay(st, busy, isXS);
+  livePlay.disabled = !online || busy || !activeJobId || !currentManifest || unavailable || !!invalidMode;
   livePause.disabled = !st?.playing || !!pendingCommand;
   liveSeek.disabled = livePause.disabled || st.job_id !== activeJobId || !currentManifest;
   liveStop.disabled = stopping || (online && !active && !pendingCommand);
-  livePlay.textContent = preparing ? "正在准备…" : currentManifest?.downlights ? "▶ 现场仅播放灯膜" : "▶ 现场播放本秀";
+  livePlay.textContent = preparing ? "正在准备…" : !currentManifest?.downlights ? "▶ 现场播放本秀" :
+    downlightMode.value === "titan" ? "▶ 现场播放灯膜和筒灯" :
+    downlightMode.value === "monitor" ? "▶ 现场播放灯膜 · 筒灯验算" : "▶ 现场仅播放灯膜";
   liveStop.textContent = stopping ? "正在停止…" : preparing ? "取消启动" : "停止并交还 MADRIX";
   livePause.textContent = st?.paused ? "继续" : "暂停";
   const player = isXS ? "xSchedule" : "原直推";
@@ -675,7 +777,7 @@ function renderLiveControls() {
   } else if (!currentManifest) {
     hint = "请选择已完成的工程。";
   }
-  const failure = liveError || (unavailable ? "xSchedule 未就绪，可手动选择原直推。" :
+  const failure = liveError || (st?.downlight_error && !preparing ? "筒灯同步中断，本次已停止联动。" : "") || (unavailable ? "xSchedule 未就绪，可手动选择原直推。" :
     (!preparing && !stopping && st?.last_error ? `播放器提示 · ${st.last_error}` : ""));
   badge.textContent = status;
   badge.className = `badge ${style}`;
@@ -742,11 +844,16 @@ async function transport(route, body = {}) {
   }
 }
 
-engineSelect.onchange = () => { liveError = ""; renderLiveControls(); };
+engineSelect.onchange = () => { downlightMode.value = "off"; liveError = ""; renderLiveControls(); };
 livePlay.onclick = () => {
-  if (!livePlay.disabled) return transport("play", {
-    job_id: activeJobId, engine: engineSelect.value, start_sec: 0, play_generation: liveStatus.play_generation,
-  });
+  if (livePlay.disabled) return;
+  const mode = currentManifest?.downlights ? downlightMode.value : "off";
+  if (mode === "titan" && !confirm("将通过老虎控台联动 20 盏实灯，同时启动灯膜和音乐。确认现场可以播放？")) return;
+  const body = { job_id: activeJobId, engine: engineSelect.value, start_sec: 0, play_generation: liveStatus.play_generation };
+  if (mode !== "off") body.downlight_mode = mode;
+  // Physical output always requires a fresh, deliberate selection on every play.
+  if (mode === "titan") downlightMode.value = "off";
+  return transport("play", body);
 };
 livePause.onclick = () => transport("pause");
 liveSeek.onclick = () => transport("seek", { position_sec: liveElement("previewVideo").currentTime || 0 });
@@ -785,6 +892,7 @@ document.querySelectorAll(".btn-mini[data-vol]").forEach(btn => {
   btn.onclick = () => saveLiveSetting(liveSettings[0], Number(btn.dataset.vol));
 });
 
+setInterval(pollRelay, 2400);
 setInterval(pollLiveStatus, 1800);
 pollLiveStatus();
 refreshJobs();

@@ -184,7 +184,7 @@ body {
 .live-card { border-color: #2f3b1a; background: linear-gradient(180deg, #0e110a 0%, #0a0a0c 100%); }
 .live-controls { display: flex; flex-direction: column; gap: 12px; }
 .live-btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-#liveEngine {
+#liveEngine, #downlightMode {
   background: var(--panel2);
   color: var(--text);
   border: 1px solid #43464d;
@@ -290,7 +290,18 @@ body {
 .lighting-option { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
 .lighting-option input { accent-color: var(--green); width: 16px; height: 16px; }
 #reprogram { margin-left: auto; }
-#downlightNotice { color: #e2d5fe; font-size: 12px; line-height: 1.6; }
+#downlightNotice {
+  color: #e2d5fe; font-size: 12px; line-height: 1.6;
+  border-left: 3px solid #9961ff; padding: 10px 12px; background: #16131d;
+}
+#titanHint { color: #bbc2d2; margin-top: 5px; }
+#titanCheck:not(:empty) { color: var(--green); margin-top: 4px; }
+#titanCheck.danger, #titanState.danger { color: #ff929a; }
+#checkDownlights { margin-left: auto; border-color: #514560; }
+@media (max-width: 620px) {
+  #downlightNotice select { flex: 1; }
+  #titanState { width: 100%; }
+}
 #downlightInspector { border-top: 1px solid var(--border); margin-top: 14px; font-size: 13px; }
 #downlightInspector summary { padding-top: 14px; cursor: pointer; color: var(--green); }
 #downlightSummary { margin-left: 12px; font-size: 12px; color: #bdc4d1; }

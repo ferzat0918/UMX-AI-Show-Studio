@@ -56,11 +56,24 @@
       <!-- Keep stop available while switching projects or rendering another show. -->
       <div class="card live-card">
           <div class="card-head">
-            <span class="mono bold accent">LIVE SHOWROOM // 现场灯膜 · RGBW</span>
+            <span class="mono bold accent">LIVE SHOWROOM // 现场播放</span>
             <span id="liveStatusBadge" class="badge">CONNECTING...</span>
           </div>
           <div class="live-controls">
-            <div id="downlightNotice" class="hidden">现场只播放灯膜。筒灯轨道仅供预览，实灯位置与通道待核对。</div>
+            <div id="downlightNotice" class="hidden">
+              <div class="live-btn-row">
+                <label for="downlightMode">固定筒灯</label>
+                <select id="downlightMode" disabled>
+                  <option value="off" selected>不联动</option>
+                  <option value="monitor" disabled>跟随播放 · 仅验算</option>
+                  <option value="titan" disabled>老虎控台 · 实灯</option>
+                </select>
+                <span id="titanState" role="status">正在连接筒灯网关…</span>
+                <button class="btn-outline" id="checkDownlights" disabled>校验筒灯轨道</button>
+              </div>
+              <div id="titanHint"></div>
+              <div id="titanCheck" role="status"></div>
+            </div>
             <div class="live-btn-row">
               <label for="liveEngine" class="mono small">播放器</label>
               <select id="liveEngine" disabled>
