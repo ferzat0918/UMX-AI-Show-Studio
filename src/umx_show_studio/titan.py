@@ -62,17 +62,17 @@ class Track:
         used = set()
         digest = hashlib.sha256()
         protected = set(range(512)).difference(profile.slots)
-        occupied = bytearray(512)
+        occupied = 0
         for frame in range(self.steps):
             data = self.sample(frame * 30)
             dmx = profile.dmx(data)
             digest.update(dmx)
-            for slot, value in enumerate(dmx):
-                occupied[slot] |= value
+            occupied |= int.from_bytes(dmx, "little")
             for i in range(0, 80, 4):
                 if data[i+3] * max(data[i:i+3]) >= 128:
                     used.add(ORDER[i//4])
-        if any(occupied[i] for i in protected):
+        combined = occupied.to_bytes(512, "little")
+        if any(combined[i] for i in protected):
             raise ValueError("筒灯数据超出授权通道")
         return dict(frames=self.count, steps=self.steps, fixtures_used=len(used),
                     protected_slots=len(protected), dmx_sha256=digest.hexdigest(), live_output=False)
@@ -98,7 +98,7 @@ class Profile:
     def verified(cls, config: dict, patch: Path) -> Profile:
         # Root-provisioned physical facts only. No channel defaults, no line takeover.
         if (not isinstance(config, dict) or config.get("patch_sha256") != PATCH_SHA256
-                or config.get("show") != "ZT" or config.get("line") != 1
+                or config.get("show") != "ZT" or type(config.get("line")) is not int or config["line"] != 1
                 or config.get("port") != "Quartz DMX A" or config.get("mode") != "SD1 (User) 8CH"
                 or config.get("merge") != "equal_priority_htp"
                 or any(config.get(key) is not True for key in (

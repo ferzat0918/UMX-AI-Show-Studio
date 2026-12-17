@@ -29,6 +29,7 @@ PROFILE = Path("/etc/umx-titan-relay/verified.json")
 CLOCK = struct.Struct("<II")  # position ms, sender monotonic elapsed ms
 TIMEOUT = 0.85
 PREPARE_TTL = 100
+MIN_INTERVAL = 0.023  # Keep delayed or adjacent clock events from causing UDP bursts.
 CID = uuid.UUID("0ea847f7-8499-4cb6-9930-e315182dd3d2").bytes
 
 
@@ -96,16 +97,32 @@ class Relay:
         self.last_error = ""
         self.stream_task = None
         self.last_monitor = None
+        self.releasing = False
+        self.sent_at = 0.0
+
+    async def refresh_desk(self):
+        self.desk_ok = await asyncio.to_thread(attached)
+        if self.profile is not None:
+            try:
+                unchanged = await asyncio.to_thread(profile_from_disk) == self.profile
+            except (OSError, ValueError, TypeError, KeyError):
+                unchanged = False
+            if not unchanged:
+                # A new or restored file must never re-enable a running service.
+                self.profile = None
+                self.last_error = "现场配接记录已更改，实灯已锁定"
+        self.last_check = time.monotonic()
+        if self.pending and (self.pending.expires < self.last_check
+                             or (self.pending.mode == "titan" and not self.ready())):
+            self.pending = None
+        if (self.active and self.active.mode == "titan" and not self.ready()
+                and not self.releasing and not self.stream_task.cancelling()):
+            self.last_error = "ZT 连接或配接失效，已停止筒灯输出"
+            self.stream_task.cancel()
 
     async def watch_desk(self):
         while True:
-            self.desk_ok = await asyncio.to_thread(attached)
-            if self.pending and self.pending.expires < time.monotonic():
-                self.pending = None
-            self.last_check = time.monotonic()
-            if self.active and self.active.mode == "titan" and not self.ready() and not self.stream_task.cancelling():
-                self.last_error = "ZT 连接或配接失效，已停止筒灯输出"
-                self.stream_task.cancel()
+            await self.refresh_desk()
             await asyncio.sleep(2.0)
 
     def ready(self):
@@ -130,6 +147,10 @@ class Relay:
             raise ValueError("无效筒灯请求")
         if mode == "titan" and not self.ready():
             raise ValueError("实灯未启用或 ZT 未连接")
+        if mode != "check":
+            # Retire the previous ticket before yielding. An unrelated read-only
+            # check, however, must not invalidate or delay a prepared clock.
+            self.pending = None
         self.working = True
         try:
             data = await asyncio.wait_for(reader.readexactly(int(size)), timeout=6)
@@ -146,7 +167,7 @@ class Relay:
     async def stream(self, header: list[str], reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         _, mode, ticket, job, art_hash, steps = header
         session = self.pending
-        if (not session or self.active or self.working or session.expires < time.monotonic()
+        if (not session or self.active or session.expires < time.monotonic()
                 or not secrets.compare_digest(ticket, session.ticket)
                 or (mode, job, art_hash, steps) != (session.mode, session.job, session.art_hash, str(session.track.steps))):
             raise ValueError("过期或不匹配的播放请求")
@@ -181,14 +202,19 @@ class Relay:
                         or ms % 30 or ms >= session.track.steps * 30):
                     raise ValueError("播放时钟异常")
                 previous = elapsed
+                if mode == "titan":
+                    gap = MIN_INTERVAL - (now - self.sent_at)
+                    if gap > 0:
+                        await asyncio.sleep(gap)
+                    if not self.ready():
+                        raise ValueError("ZT 未连接")
                 frame = session.track.sample(ms)
                 profile = self.profile if mode == "titan" else self.offline
                 dmx = profile.dmx(frame)
                 self.lit = sum(dmx[slot] * max(dmx[slot+1:slot+4]) >= 128 for slot in profile.slots[3::4])
                 if mode == "titan":
-                    if not self.ready():
-                        raise ValueError("ZT 未连接")
                     self.sender.send(dmx)
+                    self.sent_at = time.monotonic()
                 else:
                     monitored.update(dmx)
                 self.frames += 1
@@ -201,14 +227,17 @@ class Relay:
         finally:
             try:
                 if mode == "titan" and self.frames:
+                    self.releasing = True
                     # Zero is neutral only in the field-verified equal-priority HTP configuration.
                     for terminated in (False, True, True, True):
+                        await asyncio.sleep(0.03)
                         try:
                             self.sender.send(bytes(512), terminated)
+                            self.sent_at = time.monotonic()
                         except OSError:
                             self.last_error = "筒灯释放包发送失败，请在控台核对"
-                        await asyncio.sleep(0.03)
             finally:
+                self.releasing = False
                 self.active = self.stream_task = None
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -254,7 +283,8 @@ async def main():
     watch.cancel()
     if relay.stream_task:
         task = relay.stream_task
-        task.cancel()
+        if not relay.releasing and not task.cancelling():
+            task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
     if relay.sender:

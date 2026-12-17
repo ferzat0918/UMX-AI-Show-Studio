@@ -58,8 +58,17 @@ class CodecTests(unittest.TestCase):
             self.assertRaises(ValueError, Profile.verified, bad, relay.PATCH)
         for key, val in (("desk_priority", 201), ("universe", 0), ("dimmer_limit", 256),
                          ("merge", "ltp"), ("unicast_verified", 1), ("positions_verified", False),
-                         ("port", "Quartz DMX B"), ("mode", "Other"), ("desk_priority", 101)):
+                         ("port", "Quartz DMX B"), ("mode", "Other"), ("desk_priority", 101), ("line", True)):
             self.assertRaises(ValueError, Profile.verified, {**FAKE, key: val}, relay.PATCH)
+
+    def test_a_single_unapproved_slot_anywhere_fails_check(self):
+        raw = fake_track()
+        track = Track(raw, digest(raw))
+        p = Profile.offline(relay.PATCH)
+        frames = [p.dmx(track.sample(i*30)) for i in range(track.steps)]
+        frames[3] = frames[3][:219] + b"\x01" + frames[3][220:]
+        with patch.object(Profile, "dmx", side_effect=frames):
+            self.assertRaises(ValueError, track.check, p)
 
     def test_wire_addresses_lengths_and_termination(self):
         profile = Profile.verified(FAKE, relay.PATCH)
@@ -169,6 +178,50 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             except ConnectionResetError:
                 pass
             wr.close()
+
+    async def test_track_check_does_not_displace_prepared_clock(self):
+        result = await self.track("monitor")
+        started = asyncio.Event()
+        done = asyncio.Event()
+        async def slow_check(*args):
+            started.set()
+            await done.wait()
+            return {"live_output": False}
+        with patch.object(relay.asyncio, "to_thread", side_effect=slow_check):
+            check = asyncio.create_task(self.track("check"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=1)
+                rd, wr, ack = await self.connect(result)
+                self.assertEqual(ack, b"+")
+                wr.write(relay.CLOCK.pack(0xffffffff, 0))
+                self.assertEqual(await rd.read(), b"")
+                wr.close()
+            finally:
+                done.set()
+                self.assertTrue((await check)["ok"])
+        self.sender.assert_not_called()
+
+    async def test_profile_revoked_during_live_release_and_stays_locked(self):
+        profile = self.r.profile = Profile.verified(FAKE, relay.PATCH)
+        self.enterContext(patch.object(relay, "attached", return_value=True))
+        read_profile = self.enterContext(patch.object(relay, "profile_from_disk", return_value=profile))
+        await self.r.refresh_desk()
+        session = await self.track("titan")
+        rd, wr, ack = await self.connect(session, "titan")
+        self.assertEqual(ack, b"+")
+        wr.write(relay.CLOCK.pack(30, 0))
+        self.assertEqual(await rd.readexactly(1), b"+")
+        read_profile.side_effect = FileNotFoundError
+        await self.r.refresh_desk()
+        self.assertFalse(self.r.ready())
+        self.assertEqual(await rd.read(), b"")
+        wr.close()
+        self.assertIsNone(self.r.active)
+        self.assertEqual([c.args for c in self.sender.return_value.send.call_args_list[1:]],
+                         [(bytes(512), v) for v in (False, True, True, True)])
+        read_profile.side_effect = None
+        await self.r.refresh_desk()
+        self.assertFalse((await self.track("titan"))["ok"])
 
     async def test_titan_requires_attachment_and_releases(self):
         self.r.profile = profile = Profile.verified(FAKE,relay.PATCH)
