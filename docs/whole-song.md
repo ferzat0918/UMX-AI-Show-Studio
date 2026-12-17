@@ -7,7 +7,7 @@
 1. 默认勾选「同时编排筒灯」。上传歌曲，或选中已有工程点击「从头重新编排」。重新编排只复制最初上传的音频，重新分轨、识曲、检索、编程和渲染。原工程保留，新的对话不会接收旧源码。
 2. 查看预览右下角的 4 排 × 5 列灯位。图中上下左右对应 Titan 控台，尚未核实与展厅前后左右的关系。20 盏灯的方向固定，空间变化靠不同灯位的颜色和亮度表现。
 3. 展开「固定筒灯 · 逐灯查看」，选择灯号，可拖动该灯的整曲色条或逐帧查看 RGB 和调光值。点击「下载筒灯轨道」可获取独立文件。视频中也保留矩阵，不依赖浏览器读取该文件。
-4. **现场播放只输出灯膜**。筒灯位置和 DMX 通道功能需现场确认。筒灯文件不进入 Windows 播放请求、FSEQ 或灯膜的 40 个 Art-Net 域。
+4. 在「现场播放」里点「校验筒灯轨道」，可以单独检查整曲，不会开灯或播放音乐。现场播放默认只启动灯膜和音乐。选择「跟随播放 · 仅验算」后，现场仍会启动灯膜与音乐，筒灯只用实际播放帧做计算。筒灯文件不进入 Windows 播放请求、FSEQ 或灯膜的 40 个 Art-Net 域。具体限制见[老虎控台接入与验收](titan.md)。
 
 上传接口 `POST /api/jobs` 和重新编排接口 `POST /api/jobs/{job_id}/reprogram` 均接受表单字段 `include_downlights`，默认为 `true`。设为 `false` 只编灯膜。旧检查点未保存筒灯布局时沿用原有单入口。工程链接可用 `/?job=工程编号` 定位。
 
@@ -86,6 +86,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 node tests/program_progress.cjs
 node tests/live_controls.cjs
 node tests/downlights.cjs
+node tests/titan_controls.cjs
 ```
 
 切换前确认没有待完成的编排或现场播放，保存部署前的代码和工程检查点。同步涉及的 Studio 源码、网页和已核对的 `context/downlights_zt.json`，保留现有工程、模型、环境配置与设备程序。只需重启 Show Studio 服务。首次验证时检查上传得到的 `pipeline`、第五步的对话、网关实际用量和成片首尾。真机试播由现场另行安排。

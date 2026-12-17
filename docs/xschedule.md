@@ -1,6 +1,6 @@
 # 现场灯膜播放器
 
-Show Studio 默认用 xSchedule 2026.09 同步播放音频和 FSEQ。需要对照时，停止当前演出，在「现场灯膜」选择「原直推 · 备用」，再点击播放。故障时不会自动换播放器或重播。音量、静音、亮度、Gamma 都有独立控制，面板不会在播放时把初始值写回中控机。
+Show Studio 默认用 xSchedule 2026.09 同步播放音频和 FSEQ。需要对照时，停止当前演出，在「现场播放」选择「原直推 · 备用」，再点击播放。故障时不会自动换播放器或重播。音量、静音、亮度、Gamma 都有独立控制，面板不会在播放时把初始值写回中控机。只有 xSchedule 支持[固定筒灯跟随](titan.md)，每次播放默认不联动。
 
 ## 输出和交接
 
@@ -12,7 +12,7 @@ Show Studio 默认用 xSchedule 2026.09 同步播放音频和 FSEQ。需要对�
 
 ## 运行文件
 
-中控机的 UmxLiveShowAgent 计划任务仍启动原目录下的代理。编译需要同时包含 tools/UmxLiveShowAgent.cs 和 tools/XSchedule.cs。将官方 [xSchedule 2026.09 Windows 发布版](https://github.com/xLightsSequencer/xSchedule/releases/tag/2026.09) 的运行文件放在代理程序旁的 xSchedule\2026.09 目录，保留同版 DLL、controllers 和许可证。不要覆盖 MADRIX 或替换系统运行库。
+中控机的 UmxLiveShowAgent 任务按需启动原目录下的代理。2026 年 12 月 17 日恢复的任务使用交互式账户和最高权限，未设自动触发器。编译需要同时包含 `tools/UmxLiveShowAgent.cs`、`tools/XSchedule.cs` 和 `tools/DownlightClock.cs`。将官方 [xSchedule 2026.09 Windows 发布版](https://github.com/xLightsSequencer/xSchedule/releases/tag/2026.09) 的运行文件放在代理程序旁的 xSchedule\2026.09 目录，保留同版 DLL、controllers 和许可证。不要覆盖 MADRIX 或替换系统运行库。
 
 | 文件 | 已核对的 SHA-256 |
 | --- | --- |
