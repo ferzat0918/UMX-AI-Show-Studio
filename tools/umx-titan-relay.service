@@ -1,0 +1,23 @@
+[Unit]
+Description=UMX fixed downlight monitor and Titan relay
+After=network-online.target umx-showroom-bridge.service
+
+[Service]
+WorkingDirectory=/opt/umx-titan-relay
+Environment=PYTHONPATH=/opt/umx-titan-relay/src
+ExecStart=/usr/bin/python3 -B /opt/umx-titan-relay/tools/titan_relay.py
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=4
+
+[Install]
+WantedBy=multi-user.target

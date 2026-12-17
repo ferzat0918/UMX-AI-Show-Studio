@@ -3,27 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import struct
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .config import CONTEXT_DIR, RENDER_FPS
+from .titan import HEADER, PATCH_SHA256, TRACK_NAME, patch_data
 
-# Canonical digest from tools/downlight_patch.py. A different show requires a new audit.
-PATCH_SHA256 = "f20045b17fd03048d0daddfad10baf7eec72122d547c7bdb9d63a92fe931ba6f"
 ROWS, COLS = 4, 5
-TRACK_NAME = "downlights_60fps.bin"
-HEADER = struct.Struct("<8sIIII20B")
 
 
 def desk_layout() -> dict[str, Any]:
-    patch = json.loads((CONTEXT_DIR / "downlights_zt.json").read_text(encoding="utf-8"))
-    canonical = json.dumps(patch, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(canonical.encode()).hexdigest() != PATCH_SHA256:
-        raise ValueError("筒灯配接表与已核对的 ZT 工程不一致，请重新核对。")
+    patch = patch_data(CONTEXT_DIR / "downlights_zt.json")
     by_cell = {(f["y"], f["x"]): f["number"] for f in patch["fixtures"]}
     return {
         "space": "titan_zt", "rows": ROWS, "columns": COLS,
