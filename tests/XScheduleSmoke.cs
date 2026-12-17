@@ -236,6 +236,60 @@ namespace UmxLiveShowAgent {
             }
         }
 
+        sealed class ClockSink : IDisposable {
+            readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            readonly Thread receiver;
+            readonly string mode;
+            readonly ConcurrentQueue<int> expected = new ConcurrentQueue<int>();
+            volatile Exception failure;
+            internal int Frames;
+            internal ClockSink(string name, LiveEngine engine) {
+                mode = name;
+                listener.Start();
+                DownlightClock.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                engine.TestOutput += (index, b, g) => { if (index >= 0) expected.Enqueue(index); };
+                receiver = new Thread(Read);
+                receiver.IsBackground = true;
+                receiver.Start();
+            }
+
+            void Read() {
+                try {
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    using (var csv = new StreamWriter(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, mode.Substring(2) + "-clock.csv"))) {
+                        client.NoDelay = true;
+                        client.ReceiveTimeout = 5000;
+                        var header = new StringBuilder();
+                        int ch;
+                        while ((ch = stream.ReadByte()) >= 0 && ch != 10) header.Append((char)ch);
+                        Check(header.ToString().StartsWith("UMXCLK01 monitor "), "bad clock header");
+                        stream.WriteByte((byte)'+');
+                        var reader = new BinaryReader(stream);
+                        while (true) {
+                            uint ms = reader.ReadUInt32();
+                            uint elapsed = reader.ReadUInt32();
+                            if (ms == UInt32.MaxValue) break;
+                            int index;
+                            Check(expected.TryDequeue(out index) && ms == index * 30, "clock differs from ArtSync frame");
+                            Frames++;
+                            csv.WriteLine("{0},{1}", elapsed, ms);
+                            if (mode == "--linkloss" && Frames == 4) return;
+                            stream.WriteByte((byte)'+');
+                        }
+                        Check(expected.IsEmpty, "missing final clock event");
+                    }
+                } catch (Exception ex) { failure = ex; }
+            }
+
+            public void Dispose() {
+                listener.Stop();
+                Check(receiver.Join(3000), "clock reader still running");
+                if (failure != null && !(failure is SocketException && Frames == 0)) throw failure;
+                Console.WriteLine("Clock matched {0} output frames.", Frames);
+            }
+        }
+
         static void Control(LiveEngine engine, string kind, double seek = 0) {
             string error = engine.SendCmd(new EngineCmd { Kind = kind, SeekSec = seek }, 9000);
             Check(string.IsNullOrEmpty(error), kind + " failed: " + error);
@@ -253,12 +307,14 @@ namespace UmxLiveShowAgent {
                 engine.SetGamma(1.7);
             }
             engine.Start();
-            using (monitor) {
+            using (monitor)
+            using (var sync = new ClockSink(mode, engine)) {
                 try {
                     var clock = Stopwatch.StartNew();
                     string error = engine.SendCmd(new EngineCmd {
                         Kind = "play", Player = "xschedule", JobId = "test", WavPath = silent,
                         Sequence = file, Frames = frames, StartSec = mode == "--offset" ? 4.59 : 0,
+                        DownlightMode = "monitor", DownlightTicket = new string('b', 64), ArtnetHash = new string('a', 64),
                         Cancelled = () => mode == "--cancel" && clock.ElapsedMilliseconds > 350
                     }, 30000);
                     if (mode == "--cancel") {
@@ -291,6 +347,13 @@ namespace UmxLiveShowAgent {
                         int pos = (int)engine.GetStatus()["sequence_frame"];
                         Check(pos >= 70 && pos < 105, "active seek failed");
                         Control(engine, "stop");
+                    } else if (mode == "--linkloss") {
+                        Thread.Sleep(900);
+                        status = engine.GetStatus();
+                        Check((bool)status["playing"] && monitor.Received > 16 &&
+                            (string)status["downlight_mode"] == "off" && (string)status["downlight_error"] != "",
+                            "link loss must release downlights without stopping membrane");
+                        Control(engine, "stop");
                     } else if (mode == "--offset") {
                         Check(Math.Abs((int)status["sequence_frame"] - 153) < 6, "non-zero starting position");
                         Thread.Sleep(800);
@@ -306,6 +369,9 @@ namespace UmxLiveShowAgent {
                         monitor.Received, status["corrected_frames"], status["repeated_frames"], status["skipped_frames"],
                         status["rejected_packets"], status["sequence_frame"], status["last_error"]);
                     Check(!engine.Busy && !(bool)status["madrix_paused"] && !(bool)status["playing"], "control not released");
+                    Check((string)status["downlight_mode"] == "off", "did not release clock");
+                    if (mode != "--linkloss")
+                        Check((string)status["downlight_error"] == "" && sync.Frames == monitor.Received - 2, "clock lost");
                     Check(monitor.Blackouts == 2 && ((string)status["last_error"] != "") == (mode == "--fault"), "unexpected stop");
                     if (mode == "--full" || mode == "--end")
                         Check((int)status["sequence_frame"] >= Math.Min(frames, seconds * 1000 / 30) - 5, "ended too early");
@@ -360,6 +426,10 @@ namespace UmxLiveShowAgent {
                     { "artnet_url", prefix + "output/artnet_dmx_60fps.bin.gz" }, { "audio_url", prefix + "clean_audio.wav" },
                     { "artnet_sha256", XSequence.Digest(art) }, { "audio_sha256", XSequence.Digest(wav) }
                 };
+                Check((string)st["downlight_protocol"] == "UMXCLK01", "no clock support");
+                play["downlight_mode"] = "titan";
+                Check(!(bool)Call(server, engine, "/play", play)["ok"] && !engine.Busy, "missing ticket");
+                play.Remove("downlight_mode");
                 var empty = new object();
                 st = Call(server, engine, "/stop", empty);
                 Check(!(bool)Call(server, engine, "/play", play)["ok"] && !engine.Busy, "stale request must be rejected");
@@ -403,6 +473,7 @@ namespace UmxLiveShowAgent {
                     return 0;
                 }
                 int frames;
+                args[0] = Path.GetFullPath(args[0]);
                 string file = XSequence.Prepare(args[0], XSequence.Digest(args[0]), () => false, out frames);
                 Console.WriteLine("FSEQ frames={0} width={1} bytes={2} hash={3}",
                     frames, XSequence.Stride, new FileInfo(file).Length, XSequence.Digest(file));

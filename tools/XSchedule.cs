@@ -232,6 +232,10 @@ namespace UmxLiveShowAgent {
                 "<network NetworkType=\"DDP\" ComPort=\"127.0.0.1\" BaudRate=\"1\" MaxChannels=\"" +
                 XSequence.Stride + "\" ChannelsPerPacket=\"1440\" KeepChannelNumbers=\"0\" " +
                 "Enabled=\"Yes\" SuppressDuplicates=\"No\" /></Controller></Networks>";
+#if XS_OFFLINE
+            // Leave the Studio player's 127.0.0.1:4048 free during isolated tests.
+            network = network.Replace("127.0.0.1", "127.0.0.2");
+#endif
             File.WriteAllText(Path.Combine(show, "xlights_networks.xml"), network);
             using (XmlWriter x = XmlWriter.Create(Path.Combine(show, "xlights.xschedule"))) {
                 x.WriteStartElement("xSchedule");
@@ -296,7 +300,11 @@ namespace UmxLiveShowAgent {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             socket.ExclusiveAddressUse = true;
             socket.ReceiveBufferSize = 1024 * 1024;
+#if XS_OFFLINE
+            socket.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 4048));
+#else
             socket.Bind(new IPEndPoint(IPAddress.Loopback, 4048));
+#endif
             int port;
             var reservation = new TcpListener(IPAddress.Loopback, 0);
             reservation.Start();

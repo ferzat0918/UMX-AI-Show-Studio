@@ -1,5 +1,5 @@
 // UMX Live Show Agent v3: xSchedule + local DDP, with an explicit legacy MCI option.
-// Compile both UmxLiveShowAgent.cs and XSchedule.cs. See tools/Build-LiveAgent.ps1.
+// Compile with XSchedule.cs and DownlightClock.cs. See tools/Build-LiveAgent.ps1.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -393,6 +393,7 @@ namespace UmxLiveShowAgent {
         public string ArtnetGzPath;
         public string Player;
         public string Sequence;
+        public string DownlightMode, DownlightTicket, ArtnetHash;
         public int Frames;
         public Func<bool> Cancelled;
         public volatile bool TimedOut;
@@ -454,6 +455,8 @@ namespace UmxLiveShowAgent {
         private double _gamma = 1.0;
         private double _measuredFps = 0.0;
         private XSchedulePlayer _xs;
+        private volatile DownlightClock _downlights;
+        private volatile string _downlightError = "";
         private volatile string _player = "xschedule";
         private volatile string _xsVersion = "";
         private int _xsIndex = -1, _xsSkipped, _xsRepeated, _xsRejected, _xsCorrected;
@@ -586,6 +589,9 @@ namespace UmxLiveShowAgent {
                 { "xschedule_available", XSchedulePlayer.Available },
                 { "xschedule_version", _xsVersion },
                 { "sequence_frame", _xsIndex },
+                { "downlight_protocol", DownlightClock.Protocol },
+                { "downlight_mode", LampMode() },
+                { "downlight_error", _downlightError },
                 { "skipped_frames", _xsSkipped },
                 { "repeated_frames", _xsRepeated },
                 { "rejected_packets", _xsRejected },
@@ -604,6 +610,17 @@ namespace UmxLiveShowAgent {
                 { "universes", _numUnis },
                 { "last_error", _lastError },
             };
+        }
+
+        private string LampMode() {
+            var current = _downlights;
+            return current == null ? "off" : current.Mode;
+        }
+
+        private void ReleaseDownlights() {
+            var current = _downlights;
+            _downlights = null;
+            if (current != null) current.Dispose();
         }
 
         private void EnsureUdp() {
@@ -758,6 +775,13 @@ namespace UmxLiveShowAgent {
             try {
                 _udp.Send(_syncPkt, _syncPkt.Length, _syncEp);
             } catch { }
+            if (!blackout && _downlights != null) {
+                try { _downlights.Frame(_xsIndex); }
+                catch (Exception) {
+                    _downlightError = "Downlight link lost. Membrane playback continues.";
+                    ReleaseDownlights();
+                }
+            }
         }
 
         private void SendXSFrame(bool pausedSeek = false) {
@@ -808,6 +832,10 @@ namespace UmxLiveShowAgent {
                 () => cmd.TimedOut || cmd.Cancelled());
             _xsVersion = _xs.Version;
             if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
+            if (!string.IsNullOrEmpty(cmd.DownlightMode)) {
+                _downlights = new DownlightClock(cmd);
+                if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
+            }
             SetMadrixArtNetPaused(true);
             Thread.Sleep(35); // previous in-flight burst drains while the first cue is parked
             if (cmd.Cancelled() || cmd.TimedOut) throw new OperationCanceledException("Play cancelled");
@@ -823,6 +851,7 @@ namespace UmxLiveShowAgent {
         }
 
         private void StopInternal() {
+            ReleaseDownlights();
             CloseMci();
             try {
                 if (_xs != null) {
@@ -858,6 +887,7 @@ namespace UmxLiveShowAgent {
                             StopInternal();
                             _player = cmd.Player;
                             _jobId = cmd.JobId;
+                            _downlightError = "";
                             _lastError = "";
                             _positionSec = 0;
                             _durationSec = 0;
@@ -1117,10 +1147,15 @@ namespace UmxLiveShowAgent {
 #endif
         }
 
-        private static void Play(NetworkStream ns, Dictionary<string, object> body) {
+        private static void Play(NetworkStream ns, Dictionary<string, object> body, string peer) {
             string jobId = TryGetString(body, "job_id");
             string player = TryGetString(body, "engine");
             if (player == "") player = "xschedule";
+            string mode = TryGetString(body, "downlight_mode");
+            string ticket = TryGetString(body, "downlight_ticket");
+            if ((mode != "" || ticket != "") && (player != "xschedule" || peer != DownlightClock.Studio ||
+                    (mode != "monitor" && mode != "titan") || !Regex.IsMatch(ticket, @"\A[a-f0-9]{64}\z")))
+                throw new InvalidDataException("Invalid downlight session");
             string artUrl = TryGetString(body, "artnet_url");
             string audUrl = TryGetString(body, "audio_url");
             string hash = TryGetString(body, "artnet_sha256");
@@ -1149,6 +1184,7 @@ namespace UmxLiveShowAgent {
                 DownloadIfNeeded(audUrl, wavPath, TryGetString(body, "audio_sha256"), cancelled);
                 var command = new EngineCmd {
                     Kind = "play", Player = player, JobId = jobId, ArtnetGzPath = artPath, WavPath = wavPath,
+                    DownlightMode = mode, DownlightTicket = ticket, ArtnetHash = hash,
                     StartSec = Math.Max(0, TryGetDouble(body, "start_sec") ?? 0.0), Cancelled = cancelled
                 };
                 if (player == "xschedule")
@@ -1285,7 +1321,7 @@ namespace UmxLiveShowAgent {
                         return;
                     }
                     if (method == "POST" && path == "/play") {
-                        Play(ns, body);
+                        Play(ns, body, ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString());
                         return;
                     }
                     if (method == "POST" && path == "/pause") {

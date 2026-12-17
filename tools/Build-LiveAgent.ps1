@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $arguments = @('/nologo', '/platform:x64', '/optimize+', '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll')
-$sources = @((Join-Path $PSScriptRoot 'UmxLiveShowAgent.cs'), (Join-Path $PSScriptRoot 'XSchedule.cs'))
+$sources = @((Join-Path $PSScriptRoot 'UmxLiveShowAgent.cs'), (Join-Path $PSScriptRoot 'XSchedule.cs'), (Join-Path $PSScriptRoot 'DownlightClock.cs'))
 if ($OfflineTests) {
     $sources += Join-Path $PSScriptRoot '..\tests\XScheduleSmoke.cs'
     $arguments += @('/target:exe', '/define:XS_OFFLINE', '/main:UmxLiveShowAgent.XScheduleSmoke')
