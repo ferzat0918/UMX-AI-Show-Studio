@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from umx_show_studio.titan import Profile, SD1, patch_data
+from umx_show_studio.titan import MAX_TRACK, Profile, SD1, Track, patch_data
 
 PATCH = Path(__file__).resolve().parents[1] / "context" / "downlights_zt.json"
 DESK = "192.168.22.88"
@@ -94,13 +94,48 @@ class Observation:
             "scope": "logical_mirror_only", "physical_output_verified": False,
             "frames": self.frames, "span_seconds": round(self.last - self.first, 3),
             "protected_slots": len(self.protected),
+            "nonzero_protected": sum(bool(self.frame[i]) for i in self.protected),
             "changed_protected": [i+1 for i in self.protected if self.low[i] != self.high[i]],
             "last_protected_sha256": hashlib.sha256(bytes(self.frame[i] for i in self.protected)).hexdigest(),
             "fixtures": lamps,
         }
 
 
-def listen(universe: int, seconds: int) -> dict:
+def compare_track(window: Observation, track: Track) -> dict:
+    """Offline only. Check all 30 ms samples against a single stable desk snapshot."""
+    baseline = window.frame
+    if len(baseline) != 512 or window.low != window.high:
+        raise ValueError("控台底值尚未稳定，不能选取静态对照帧")
+    profile = Profile.offline(PATCH)
+    # A separate address calculation checks the encoder, including SD1's B/G order.
+    fixtures = sorted(patch_data(PATCH)["fixtures"], key=lambda f: f["number"], reverse=True)
+    expected = {f["start"] - 1 + j for f in fixtures for j in range(4)}
+    if set(profile.slots) != expected or set(window.protected) != set(range(512)) - expected:
+        raise ValueError("轨道与控台的保护地址不一致")
+    digest = hashlib.sha256()
+    lit = set()
+    for i in range(track.steps):
+        rgbd = track.sample(i * 30)
+        encoded = profile.dmx(rgbd)
+        mixed = bytearray(baseline)
+        for slot in profile.slots:
+            mixed[slot] = encoded[slot]
+        if any(mixed[k] != baseline[k] for k in window.protected):
+            raise ValueError("模拟合成影响了其他通道")
+        for j, f in enumerate(fixtures):
+            a = f["start"] - 1
+            r, g, b, dimmer = rgbd[4*j:4*j+4]
+            if mixed[a:a+4] != bytes((dimmer, r, b, g)):
+                raise ValueError("模拟合成的灯序或颜色通道有误")
+            if dimmer and (r or g or b):
+                lit.add(f["number"])
+        digest.update(mixed)
+    return dict(basis="static_snapshot", live_output=False, steps=track.steps,
+                protected_values_checked=track.steps * len(window.protected),
+                fixtures_used=len(lit), changed_protected=0, mixed_sha256=digest.hexdigest())
+
+
+def listen(universe: int, seconds: int, track: Track | None = None) -> dict:
     if not 4 <= seconds <= 60:
         raise ValueError("取样时长须在 4 到 60 秒之间")
     window = Observation(universe)
@@ -117,15 +152,24 @@ def listen(universe: int, seconds: int) -> dict:
             except TimeoutError:
                 break
             window.add(peer[0], raw, time.monotonic())
-    return window.report(time.monotonic())
+    report = window.report(time.monotonic())
+    if track is not None:
+        report["simulation"] = compare_track(window, track)
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="仅接收 ZT 线路的 sACN 组播副本，无法确认 A 口合并结果")
     parser.add_argument("--universe", type=int, required=True, help="单独分配给控台回传的域号")
     parser.add_argument("--seconds", type=int, default=8)
+    parser.add_argument("--compare", nargs=2, metavar=("TRACK", "SHA256"),
+                        help="使用已校验的轨道和稳定回传，在内存中比较整曲，不发送数据")
     args = parser.parse_args()
     try:
-        print(json.dumps(listen(args.universe, args.seconds), ensure_ascii=False))
+        track = None
+        if args.compare:
+            with Path(args.compare[0]).open("rb") as source:
+                track = Track(source.read(MAX_TRACK + 1), args.compare[1])
+        print(json.dumps(listen(args.universe, args.seconds, track), ensure_ascii=False))
     except (OSError, ValueError) as exc:
         sys.exit(f"无法核对回传 · {exc}")

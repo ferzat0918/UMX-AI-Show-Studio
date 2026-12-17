@@ -1,4 +1,5 @@
 """In-memory E1.31 input only, including traces where there is no reliable return."""
+import hashlib
 import socket
 import sys
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tools")]
 import titan_return as monitor
-from umx_show_studio.titan import Profile, sacn
+from umx_show_studio.titan import HEADER, ORDER, Profile, Track, sacn
 
 
 def packet(seq, updates=None):
@@ -19,6 +20,27 @@ def packet(seq, updates=None):
 
 
 class ReturnTests(unittest.TestCase):
+    def test_simulation_replaces_rgbd_and_preserves_nonzero_channels(self):
+        obs = monitor.Observation(6012)
+        base = {1: 49, 299: 35, 301: 255, 302: 255, 303: 255, 305: 128, 459: 7, 512: 32}
+        for i in range(3):
+            obs.add(monitor.DESK, packet(i, base), i/2)
+        self.assertEqual(obs.report(1.1)["nonzero_protected"], 5)
+        pixels = bytes([54, 120, 212, 43]) + bytes(72) + bytes([9, 8, 7, 6])
+        raw = HEADER.pack(b"UMXDL001", 60, 1, 4, 5, *ORDER) + pixels
+        track = Track(raw, hashlib.sha256(raw).hexdigest())
+        result = monitor.compare_track(obs, track)
+        expected = bytearray(packet(2, base)[126:])
+        expected[299:303] = bytes([6, 9, 7, 8])
+        expected[451:455] = bytes([43, 54, 212, 120])
+        self.assertEqual(result["mixed_sha256"], hashlib.sha256(expected).hexdigest())
+        self.assertFalse(result["live_output"])
+        self.assertEqual(result["fixtures_used"], 2)
+        self.assertEqual(result["protected_values_checked"], 432)
+        self.assertEqual(obs.frame, packet(2, base)[126:])
+        obs.add(monitor.DESK, packet(3, {**base, 512: 33}), 1.5)
+        self.assertRaisesRegex(ValueError, "稳定", monitor.compare_track, obs, track)
+
     def test_exact_addresses_ranges_and_protected_changes(self):
         window = monitor.Observation(6012)
         self.assertEqual(window.group, "239.255.23.124")
