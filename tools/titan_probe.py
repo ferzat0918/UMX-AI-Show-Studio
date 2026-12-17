@@ -1,4 +1,4 @@
-"""Operator tool on CT 155. Read-only unless explicitly run with --pulse-13.
+"""Operator tool on CT 155. Read-only unless given an explicit single-dimmer action.
 
 No listener, programmer, playback, MIDI, sACN, or configurable write target.
 The probe tests the desk's *fixture dimmer*, not its external merge receiver.
@@ -23,6 +23,7 @@ FIXTURE = 2519
 # the return to zero must not be subject to the hardware's matching state.
 SET = f"/titan/script/2/Fixtures/SetPresetLevel?handle_titanId={FIXTURE}&level="
 LOW = "0.04"
+STOP = False
 
 
 def request(host: str, port: int, path: str) -> bytes:
@@ -78,14 +79,21 @@ def restored(values: dict) -> bool:
     return values["preset"] == values["intensity"] == 0
 
 
-def set_dimmer(*, release: bool) -> None:
-    reply = request(DESK, 4430, SET + ("0" if release else LOW))
+def set_dimmer(level: str) -> None:
+    if level not in ("0", LOW, "1"):
+        raise ValueError("不支持的单灯测试档位")
+    reply = request(DESK, 4430, SET + level)
     if re.search(rb"faulted channel|object reference not set|^\s*(?:error\b|<|false\b)",
                  reply, re.IGNORECASE):
         raise ValueError("控台返回异常，不能按 HTTP 状态判定调光成功")
 
 
-def pulse(lamp: dict) -> dict:
+def check_stop() -> None:
+    if STOP:
+        raise RuntimeError("中止单灯检查")
+
+
+def pulse(lamp: dict, *, observe: bool = False) -> dict:
     if (lamp["number"], lamp["titan_id"], lamp["start"]) != (13, FIXTURE, 300):
         raise ValueError("只允许测试 ZT 的 13 号灯")
     idle()
@@ -100,19 +108,28 @@ def pulse(lamp: dict) -> dict:
         raise ValueError("13 号灯已经有亮度，保留现场状态")
     time.sleep(1)
     idle()
+    check_stop()
+    level = "1" if observe else LOW
     try:
         # Even a timed-out response may have changed the dimmer. Never repeat it.
-        set_dimmer(release=False)
+        set_dimmer(level)
+        started = time.monotonic()
         time.sleep(2)
+        check_stop()
         during = inspect(lamp)
-        if not all(0 <= during[k] <= 0.05 for k in ("preset", "intensity")):
+        if not all(0 <= during[k] <= float(level) + 1/255 for k in ("preset", "intensity")):
             raise ValueError("读回亮度超过测试上限")
-        time.sleep(3)
+        for second in range(3, (30 if observe else 5) + 1):
+            check_stop()
+            if observe and second % 5 == 0 and second < 30:
+                idle()  # Cached bridge and playback status only. No additional desk writes.
+            check_stop()
+            time.sleep(max(0.0, started + second - time.monotonic()))
     finally:
         # Only retry an absolute zero. Do not clear, release or change any other handle.
         for attempt in range(2):
             try:
-                set_dimmer(release=True)
+                set_dimmer("0")
                 time.sleep(1)
                 after = inspect(lamp)
                 if restored(after):
@@ -123,10 +140,16 @@ def pulse(lamp: dict) -> dict:
                 time.sleep(1)
         else:
             raise RuntimeError("无法确认 13 号已归零，请立即在控台核对 1.300") from None
-    return {"before": before, "during": during, "after": after,
-            "level_readback": all(abs(during[k] - float(LOW)) <= 1 / 255
+    return {"before": before, "during": during, "after": after, "requested": float(level),
+            "level_readback": all(abs(during[k] - float(level)) <= 1 / 255
                                   for k in ("preset", "intensity")),
             "zero_readback": restored(after)}
+
+
+def stop_requested(*_) -> None:
+    # Cancellation should shorten the hold and must never interrupt the zero write.
+    global STOP
+    STOP = True
 
 
 def main() -> None:
@@ -134,17 +157,18 @@ def main() -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true", help="间隔 19 秒逐灯核对配接和调光状态")
     group.add_argument("--pulse-13", action="store_true", help="仅 13 号调光至 4%% 约 5 秒并归零")
+    group.add_argument("--observe-13", action="store_true",
+                       help="限现场确认后，13 号调光至 100%% 约 30 秒并归零，快门不变")
     args = parser.parse_args()
     lamps = patch_data(PATCH)["fixtures"]
     lamp = next(f for f in lamps if f["number"] == 13)
-    if args.pulse_13:
-        # Finish the local return-to-zero sequence even if the operator SSH session closes.
+    if args.pulse_13 or args.observe_13:
         for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-            signal.signal(sig, signal.SIG_IGN)
+            signal.signal(sig, stop_requested)
         import fcntl
         with Path(__file__).open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            print(json.dumps(pulse(lamp)), flush=True)
+            print(json.dumps(pulse(lamp, observe=args.observe_13)), flush=True)
     else:
         for i, fixture in enumerate(lamps if args.all else [lamp]):
             if i:

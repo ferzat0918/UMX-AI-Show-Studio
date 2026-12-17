@@ -45,7 +45,7 @@ class ProbeTests(unittest.TestCase):
         if path == "/titan/fixture/2519":
             return json.dumps(dict(Information=self.fixture))
         prefix = "/titan/script/2/Fixtures/SetPresetLevel?handle_titanId=2519&level="
-        self.assertIn(path, (prefix + "0.04", prefix + "0"))
+        self.assertIn(path, (prefix + "0.04", prefix + "0", prefix + "1"))
         level = float(path[len(prefix):])
         self.writes.append(level)
         if level == 0 and self.fail_off:
@@ -68,6 +68,29 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result["during"]["intensity"], 0.04)
         self.assertTrue(result["zero_readback"])
         self.assertTrue(result["level_readback"])
+
+    def test_observation_holds_once_without_strobing_or_other_handles(self):
+        with patch.object(probe.time, "monotonic", return_value=0):
+            result = probe.pulse(self.lamp, observe=True)
+        self.assertEqual(self.writes, [1, 0])
+        self.assertTrue(result["level_readback"] and result["zero_readback"])
+        self.assertEqual(max(call.args[0] for call in probe.time.sleep.call_args_list), 30)
+
+    def test_abort_or_new_playback_cuts_short_and_releases(self):
+        for cause in ("cancel", "show started"):
+            self.writes = []
+            def effect(*args):
+                result = self.simulate(*args)
+                if self.writes == [1]:
+                    if cause == "cancel":
+                        probe.stop_requested()
+                    else:
+                        self.player["playing"] = True
+                return result
+            with patch.object(probe, "STOP", False), patch.object(probe, "request", side_effect=effect):
+                self.assertRaises((ValueError, RuntimeError), probe.pulse, self.lamp, observe=True)
+            self.assertEqual(self.writes, [1, 0])
+            self.assertEqual(self.fixture["Intensity"], 0)
 
     def test_http_200_is_not_proof_of_light(self):
         def no_effect(*args):
