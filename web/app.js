@@ -635,9 +635,11 @@ async function pollRelay() {
 
 function renderRelay(st, busy, isXS) {
   const supported = st?.ok && st.downlight_protocol === "UMXCLK01" && isXS && st.xschedule_available;
-  const available = supported && relayState?.ok;
-  const verified = available && relayState.ready === true;
   const actual = st?.playing && st.job_id === activeJobId ? st.downlight_mode : null;
+  const running = actual && actual !== "off";
+  const occupied = relayState?.ok && relayState.mode !== "off" && !running;
+  const available = supported && relayState?.ok && !occupied;
+  const verified = available && relayState.ready === true;
   if (actual) {
     downlightMode.value = actual;
     downlightMode.dataset.playback = "1";
@@ -652,8 +654,8 @@ function renderRelay(st, busy, isXS) {
   downlightMode.querySelector('[value="titan"]').disabled = !verified;
   checkTrack.disabled = busy || !relayState?.ok || relayState.mode !== "off" || checkingTrack;
   checkTrack.textContent = checkingTrack ? "正在校验…" : "校验筒灯轨道";
+  liveElement("titanCheck").classList.toggle("hidden", !!(busy || occupied));
   const state = liveElement("titanState");
-  const running = actual && actual !== "off";
   const matched = running && relayState?.mode === actual && relayState?.job_id === activeJobId;
   state.className = invalid || (running && !matched) ? "danger" : "";
   if (running) {
@@ -661,6 +663,8 @@ function renderRelay(st, busy, isXS) {
       " · 已收 " + relayState.frames.toLocaleString() + " 帧 · 当前 " + relayState.lit + " 盏" : "等待网关确认同步状态";
   } else if (!relayState?.ok) {
     state.textContent = "筒灯网关未连接";
+  } else if (occupied) {
+    state.textContent = relayState.mode === "monitor" ? "网关正在验算其他播放请求" : "网关正在联动其他播放请求";
   } else {
     const desk = relayState.attached ? "ZT 已连接" : "ZT 未连接";
     state.textContent = desk + (verified ? " · 实灯可用" : " · 实灯关闭");
@@ -694,8 +698,8 @@ checkTrack.onclick = async () => {
     const data = await r.json();
     if (currentManifest !== manifest) return;
     if (!r.ok || !data.ok || data.live_output !== false) throw new Error(data.detail || "未取得校验结果");
-    result.textContent = "校验通过 · " + data.fixtures_used + "/20 盏参与 · " + data.frames.toLocaleString() +
-      " 帧 → " + data.steps.toLocaleString() + " 个播放帧 · 其余 " + data.protected_slots + " 路保持为零 · 未发送灯光";
+    result.textContent = "上次校验通过 · " + data.fixtures_used + "/20 盏参与 · " + data.frames.toLocaleString() +
+      " 帧 → " + data.steps.toLocaleString() + " 个播放帧 · 其余 " + data.protected_slots + " 路保持为零 · 校验未发送灯光";
   } catch (e) {
     if (currentManifest !== manifest) return;
     result.className = "danger";
