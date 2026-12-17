@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "context" / "downlights_zt.json"
 REPORT = ROOT / "reports" / "筒灯配接核对.html"
 TABLE = REPORT.with_suffix(".csv")
+FIELD = REPORT.with_name("zt-observations.json")
 GROUP_ID = 4620
 PROFILE = (2516, 2517)
 NUMBERS = set(range(13, 33))
@@ -137,16 +138,23 @@ def recorded_positions(data: dict, record: dict) -> dict[tuple[int, int], int]:
     return positions
 
 
+def field_entries(data: dict) -> dict[int, tuple[int, int]]:
+    positions = recorded_positions(data, read_json(FIELD))
+    return {number: (r, c) for (r, c), number in positions.items()}
+
+
 def table(data: dict) -> bytes:
+    locations = field_entries(data)
     out = io.StringIO(newline="")
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["控台灯号", "Titan ID", "控台行（从1起）", "控台列（从1起）", "DMX 线",
                      "DMX 起始地址", "原始 Universe", "原始 Address", "灯具窗口索引",
                      "Model ID", "Mode ID", "实灯排（大屏起）", "实灯列（面向大屏从左起）", "核对状态"])
     for f in sorted(data["fixtures"], key=lambda f: f["number"]):
+        entry = locations.get(f["number"])
         writer.writerow([f["number"], f["titan_id"], f["y"]+1, f["x"]+1, f["line"], f["start"],
                          f["universe_raw"], f["address_raw"], f["handle_index"], f["model_id"],
-                         f["mode_id"], "", "", "已核控台，实灯待核"])
+                         f["mode_id"], *(entry or ("", "")), "已记位置" if entry else "已核控台，实灯待核"])
     return out.getvalue().encode("utf-8-sig")
 
 
@@ -156,7 +164,8 @@ def render(template: str, data: dict) -> str:
     require(template.count(start) == 1, "找不到唯一配接数据区")
     before, inner = template.split(start)
     _, after = inner.split(end, 1)
-    bundle = {"digest": digest(data), **data}
+    bundle = {"digest": digest(data), **data, "observations": [
+        {"number": n, "row": r, "col": c} for n, (r, c) in field_entries(data).items()]}
     payload = serialize(bundle).replace("<", "\\u003c")
     return before + start + payload + end + after
 
@@ -169,7 +178,7 @@ def main() -> None:
     args = p.parse_args()
     data = import_snapshot(args.snapshot) if args.snapshot else read_json(PATCH)
     validate(data)
-    positions = recorded_positions(data, read_json(args.observations)) if args.observations else {}
+    positions = recorded_positions(data, read_json(args.observations or FIELD))
     outputs = {
         PATCH: (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode(),
         TABLE: table(data),

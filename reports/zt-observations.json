@@ -1,0 +1,7 @@
+{
+  "schema": "umx.zt.observations.v1",
+  "patch_sha256": "f20045b17fd03048d0daddfad10baf7eec72122d547c7bdb9d63a92fe931ba6f",
+  "observations": [
+    {"number": 13, "row": 4, "col": 5}
+  ]
+}

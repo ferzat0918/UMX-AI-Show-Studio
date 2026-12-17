@@ -75,7 +75,14 @@ class DownlightPatchTest(unittest.TestCase):
         for f, row in zip(self.data["fixtures"], rows[1:], strict=True):
             self.assertEqual([int(row[i]) for i in (0, 1, 4, 5)],
                              [f["number"], f["titan_id"], f["line"], f["start"]])
-            self.assertEqual(row[11:13], ["", ""])
+            position = audit.field_entries(self.data).get(f["number"])
+            self.assertEqual(row[11:13], list(map(str, position)) if position else ["", ""])
+
+    def test_observations_are_separate_from_the_immutable_desk_patch(self):
+        self.assertEqual(audit.field_entries(self.data)[13], (4, 5))
+        self.assertEqual(audit.digest(self.data),
+                         "f20045b17fd03048d0daddfad10baf7eec72122d547c7bdb9d63a92fe931ba6f")
+        self.assertTrue(all(f["physical_position"] is None for f in self.data["fixtures"]))
 
     def record(self, positions):
         return {"schema": "umx.zt.observations.v1", "patch_sha256": audit.digest(self.data),
