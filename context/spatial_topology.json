@@ -1,0 +1,1172 @@
+{
+  "source_file": "展厅.msz",
+  "matrix_size": {
+    "width": 160,
+    "height": 264,
+    "depth": 1
+  },
+  "total_patched_pixels": 4459,
+  "total_atomic_blocks": 29,
+  "total_madrix_groups": 32,
+  "total_artnet_devices": 168,
+  "architectural_instruments": {
+    "1_center_ceiling_hero": "Z1..Z6 (block_id=21..26, 1,974 px, exact center X=81): 舞台正中央天花板主灯膜 — 最核心主照明与主秀舞台，权重最高（#1 Hero）",
+    "2_corridor_ceiling_wings": "L_WING (block_id=33, 左走廊窗帘侧) & R_WING (block_id=34, 右走廊落地窗侧, mirror axis X=82): 左右走廊天花板灯膜，严格左右镜像对称延展中央天花板",
+    "3_front_stage_wall": "Q1..Q18 (block_id=1..18, 630 px, exact center Q5/Q14 X=82): 正对舞台的正面立面墙 18 块独立灯膜；上排 Q1..Q9 与下排 Q18..Q10 中间留空处即为 LED 大屏位置",
+    "4_rear_elevation_wall": "后 (block_id=32, 720 px, exact center X=80): 舞台背面立面整块大灯膜，与正面墙及中央天花板前后呼应",
+    "5_front_cove_aux": "d1 (block_id=30, 9 double-row strips 0..8, center strip 4 X=83): 正面 LED 屏正上方吊顶暗藏辅助氛围灯带（难直接看到，仅做低权重辅助氛围，随正面墙联动）",
+    "6_rear_cove_aux": "d2 (block_id=31, 9 double-row strips 0..8, center strip 4 X=83): 背面大灯膜正上方吊顶暗藏辅助氛围灯带（仅做低权重辅助，专门与背面立面大灯膜 #32 后 联动）"
+  },
+  "block_id_mask_encoding": {
+    "file": "block_id_mask.png",
+    "R": "atomic_block_id (1..18=Q1..Q18, 21..26=Z1..Z6, 30=d1, 31=d2, 32=后, 33=L_WING, 34=R_WING, 0=void)",
+    "G": "intra-block local_u (0..255)",
+    "B": "intra-block local_v (0..255)",
+    "A": "255 if physical LED exists else 0"
+  },
+  "atomic_blocks": [
+    {
+      "block_id": 1,
+      "name": "Q1",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 0,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        12,
+        22,
+        24,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        18.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.1132,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q2",
+        "Q18",
+        "Q17",
+        "Q3"
+      ]
+    },
+    {
+      "block_id": 2,
+      "name": "Q2",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 1,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        28,
+        22,
+        40,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        34.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.2138,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q1",
+        "Q3",
+        "Q17",
+        "Q16"
+      ]
+    },
+    {
+      "block_id": 3,
+      "name": "Q3",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 2,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        44,
+        22,
+        56,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        50.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.3145,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q2",
+        "Q4",
+        "Q16",
+        "Q15"
+      ]
+    },
+    {
+      "block_id": 4,
+      "name": "Q4",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 3,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        60,
+        22,
+        72,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        66.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.4151,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q3",
+        "Q5",
+        "Q15",
+        "d1"
+      ]
+    },
+    {
+      "block_id": 5,
+      "name": "Q5",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 4,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        76,
+        22,
+        88,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        82.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.5157,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q4",
+        "Q6",
+        "d1",
+        "Q14"
+      ]
+    },
+    {
+      "block_id": 6,
+      "name": "Q6",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 5,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        92,
+        22,
+        104,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        98.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.6164,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q5",
+        "Q7",
+        "Q13",
+        "d1"
+      ]
+    },
+    {
+      "block_id": 7,
+      "name": "Q7",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 6,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        108,
+        22,
+        120,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        114.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.717,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q6",
+        "Q8",
+        "Q12",
+        "Q11"
+      ]
+    },
+    {
+      "block_id": 8,
+      "name": "Q8",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 7,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        124,
+        22,
+        136,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        130.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.8176,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q7",
+        "Q9",
+        "Q11",
+        "Q10"
+      ]
+    },
+    {
+      "block_id": 9,
+      "name": "Q9",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 8,
+      "macro_zones": [
+        "QQ2",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        140,
+        22,
+        152,
+        30
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        146.0,
+        26.0
+      ],
+      "centroid_norm": [
+        0.9182,
+        0.0989
+      ],
+      "nearest_neighbors": [
+        "Q8",
+        "Q10",
+        "Q11",
+        "Q7"
+      ]
+    },
+    {
+      "block_id": 10,
+      "name": "Q10",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 8,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        140,
+        42,
+        152,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        146.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.9182,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q11",
+        "Q9",
+        "Q8",
+        "Q12"
+      ]
+    },
+    {
+      "block_id": 11,
+      "name": "Q11",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 7,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        124,
+        42,
+        136,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        130.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.8176,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q10",
+        "Q12",
+        "Q8",
+        "Q7"
+      ]
+    },
+    {
+      "block_id": 12,
+      "name": "Q12",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 6,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        108,
+        42,
+        120,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        114.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.717,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q11",
+        "Q13",
+        "Q7",
+        "Q6"
+      ]
+    },
+    {
+      "block_id": 13,
+      "name": "Q13",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 5,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        92,
+        42,
+        104,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        98.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.6164,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q12",
+        "Q14",
+        "Q6",
+        "Q5"
+      ]
+    },
+    {
+      "block_id": 14,
+      "name": "Q14",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 4,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        76,
+        42,
+        88,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        82.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.5157,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q13",
+        "Q15",
+        "Q5",
+        "Q4"
+      ]
+    },
+    {
+      "block_id": 15,
+      "name": "Q15",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 3,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        60,
+        42,
+        72,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        66.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.4151,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q14",
+        "Q16",
+        "Q4",
+        "Q3"
+      ]
+    },
+    {
+      "block_id": 16,
+      "name": "Q16",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 2,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        44,
+        42,
+        56,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        50.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.3145,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q15",
+        "Q17",
+        "Q3",
+        "Q2"
+      ]
+    },
+    {
+      "block_id": 17,
+      "name": "Q17",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 1,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        28,
+        42,
+        40,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        34.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.2138,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q16",
+        "Q18",
+        "Q2",
+        "Q1"
+      ]
+    },
+    {
+      "block_id": 18,
+      "name": "Q18",
+      "zone_name": "front_q_grid",
+      "zone_code": 1,
+      "surface_plane": "front_stage_wall",
+      "priority_rank": 2,
+      "grid_row": 1,
+      "grid_col": 0,
+      "macro_zones": [
+        "QQ1",
+        "前",
+        "灯膜整体"
+      ],
+      "pixel_count": 35,
+      "bbox": [
+        12,
+        42,
+        24,
+        50
+      ],
+      "size_px": [
+        13,
+        9
+      ],
+      "centroid_px": [
+        18.0,
+        46.0
+      ],
+      "centroid_norm": [
+        0.1132,
+        0.1749
+      ],
+      "nearest_neighbors": [
+        "Q17",
+        "Q1",
+        "Q2",
+        "Q16"
+      ]
+    },
+    {
+      "block_id": 21,
+      "name": "Z1",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 0,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        83,
+        127,
+        95
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        89.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.3384
+      ],
+      "nearest_neighbors": [
+        "Z2",
+        "Z3",
+        "Q14",
+        "Q15"
+      ]
+    },
+    {
+      "block_id": 22,
+      "name": "Z2",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 1,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        99,
+        127,
+        111
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        105.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.3992
+      ],
+      "nearest_neighbors": [
+        "Z1",
+        "Z3",
+        "Z4",
+        "Z5"
+      ]
+    },
+    {
+      "block_id": 23,
+      "name": "Z3",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 2,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        115,
+        127,
+        127
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        121.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.4601
+      ],
+      "nearest_neighbors": [
+        "Z2",
+        "Z4",
+        "Z1",
+        "Z5"
+      ]
+    },
+    {
+      "block_id": 24,
+      "name": "Z4",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 3,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        131,
+        127,
+        143
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        137.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.5209
+      ],
+      "nearest_neighbors": [
+        "Z3",
+        "Z5",
+        "Z2",
+        "Z6"
+      ]
+    },
+    {
+      "block_id": 25,
+      "name": "Z5",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 4,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        147,
+        127,
+        159
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        153.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.5817
+      ],
+      "nearest_neighbors": [
+        "Z4",
+        "Z6",
+        "Z3",
+        "Z2"
+      ]
+    },
+    {
+      "block_id": 26,
+      "name": "Z6",
+      "zone_name": "center_z_beams",
+      "zone_code": 2,
+      "surface_plane": "ceiling_center_hero",
+      "priority_rank": 1,
+      "grid_row": 5,
+      "grid_col": 0,
+      "macro_zones": [
+        "中",
+        "灯膜整体"
+      ],
+      "pixel_count": 329,
+      "bbox": [
+        35,
+        163,
+        127,
+        175
+      ],
+      "size_px": [
+        93,
+        13
+      ],
+      "centroid_px": [
+        81.0,
+        169.0
+      ],
+      "centroid_norm": [
+        0.5094,
+        0.6426
+      ],
+      "nearest_neighbors": [
+        "Z5",
+        "Z4",
+        "Z3",
+        "后"
+      ]
+    },
+    {
+      "block_id": 30,
+      "name": "d1",
+      "zone_name": "grille_bars",
+      "zone_code": 4,
+      "surface_plane": "front_cove_aux",
+      "priority_rank": 4,
+      "grid_row": 0,
+      "grid_col": 0,
+      "macro_zones": [],
+      "pixel_count": 342,
+      "bbox": [
+        58,
+        0,
+        108,
+        18
+      ],
+      "size_px": [
+        51,
+        19
+      ],
+      "centroid_px": [
+        83.0,
+        9.0
+      ],
+      "centroid_norm": [
+        0.522,
+        0.0342
+      ],
+      "strip_count": 9,
+      "nearest_neighbors": [
+        "Q5",
+        "Q6",
+        "Q4",
+        "Q7"
+      ]
+    },
+    {
+      "block_id": 31,
+      "name": "d2",
+      "zone_name": "grille_bars",
+      "zone_code": 4,
+      "surface_plane": "rear_cove_aux",
+      "priority_rank": 4,
+      "grid_row": 1,
+      "grid_col": 0,
+      "macro_zones": [],
+      "pixel_count": 343,
+      "bbox": [
+        58,
+        239,
+        108,
+        263
+      ],
+      "size_px": [
+        51,
+        25
+      ],
+      "centroid_px": [
+        83.06,
+        248.1
+      ],
+      "centroid_norm": [
+        0.5224,
+        0.9434
+      ],
+      "strip_count": 9,
+      "nearest_neighbors": [
+        "后",
+        "Z6",
+        "Z5",
+        "Z4"
+      ]
+    },
+    {
+      "block_id": 32,
+      "name": "后",
+      "zone_name": "rear_canopy",
+      "zone_code": 3,
+      "surface_plane": "rear_elevation_wall",
+      "priority_rank": 3,
+      "grid_row": 0,
+      "grid_col": 0,
+      "macro_zones": [
+        "后",
+        "灯膜整体"
+      ],
+      "pixel_count": 720,
+      "bbox": [
+        33,
+        207,
+        127,
+        235
+      ],
+      "size_px": [
+        95,
+        29
+      ],
+      "centroid_px": [
+        80.0,
+        221.0
+      ],
+      "centroid_norm": [
+        0.5031,
+        0.8403
+      ],
+      "nearest_neighbors": [
+        "d2",
+        "Z6",
+        "Z5",
+        "Z4"
+      ]
+    },
+    {
+      "block_id": 33,
+      "name": "L_WING",
+      "zone_name": "side_wings",
+      "zone_code": 5,
+      "surface_plane": "ceiling_corridor_wings",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 0,
+      "macro_zones": [
+        "灯膜整体"
+      ],
+      "pixel_count": 225,
+      "bbox": [
+        5,
+        54,
+        9,
+        202
+      ],
+      "size_px": [
+        5,
+        149
+      ],
+      "centroid_px": [
+        7.0,
+        128.0
+      ],
+      "centroid_norm": [
+        0.044,
+        0.4867
+      ],
+      "nearest_neighbors": [
+        "Z3",
+        "Z4",
+        "Z2",
+        "Z5"
+      ]
+    },
+    {
+      "block_id": 34,
+      "name": "R_WING",
+      "zone_name": "side_wings",
+      "zone_code": 5,
+      "surface_plane": "ceiling_corridor_wings",
+      "priority_rank": 2,
+      "grid_row": 0,
+      "grid_col": 1,
+      "macro_zones": [
+        "灯膜整体"
+      ],
+      "pixel_count": 225,
+      "bbox": [
+        155,
+        54,
+        159,
+        202
+      ],
+      "size_px": [
+        5,
+        149
+      ],
+      "centroid_px": [
+        157.0,
+        128.0
+      ],
+      "centroid_norm": [
+        0.9874,
+        0.4867
+      ],
+      "nearest_neighbors": [
+        "Z3",
+        "Z4",
+        "Z2",
+        "Z5"
+      ]
+    }
+  ]
+}

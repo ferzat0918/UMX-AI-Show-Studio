@@ -1,0 +1,31 @@
+# Local credentials and overrides
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Studio samples, rendered shows, checkpoints and local models
+/data/
+/jobs/
+/models/
+/backups/
+_llm_audio_cache/
+*.msz
+*.sqlite
+*.sqlite-*
+*.pcap
+*.pcapng
+
+# Development and Live Agent build artifacts
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+node_modules/
+*.exe
+*.pdb
+.DS_Store
