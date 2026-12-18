@@ -1,0 +1,82 @@
+UMX AI Show Studio 非商业使用许可
+UMX AI Show Studio Noncommercial License
+Version 1.0
+
+一、适用范围
+
+本许可适用于本仓库中权利人有权许可的源代码、文档、图示及配接数据，另有
+许可声明的内容除外。第三方软件、素材和服务仍适用各自的条款。本许可不授予
+使用商标或代表权利人作出背书的权利。
+
+二、非商业使用
+
+在遵守本许可的前提下，权利人允许你仅为非商业目的查看、运行、复制、研究、
+修改和分享上述内容。分享原版或修改版时，须附上本许可全文，保留已有的权利
+声明，并注明你所做的修改。
+
+三、禁止商用
+
+本许可不允许为获取商业利益或报酬而使用本项目的全部或部分内容。此限制同样
+适用于修改版、衍生作品和集成本项目的产品或服务。禁止的用途包括销售、出租、
+收费演出、商业展厅运营或营销展示、为客户实施或交付项目，以及提供付费托管、
+在线服务或商业产品功能。即使未单独对本软件收费，商业使用仍不获许可。
+
+四、保留权利
+
+权利人保留未明确授予的权利。违反上述条件时，本许可授予你的权利自动终止。
+本许可不限制适用法律规定的无需取得许可即可行使的权利，也不影响 GitHub
+服务条款赋予用户的站内查看和派生仓库（Fork）权利。
+
+五、免责声明
+
+在适用法律允许的范围内，本项目按现状提供，不附带任何保证。使用者负责核实
+设备配置、现场条件和操作权限。权利人对因使用本项目而产生的损失不承担责任，
+但适用法律另有强制规定的除外。
+
+中英文文本存在差异时，以中文文本为准。
+
+---
+
+1. Scope
+
+This license covers the source code, documentation, illustrations and patch
+data in this repository that the rights holders are entitled to license,
+except where separate terms apply. Third-party software, materials and
+services remain subject to their own terms. No trademark rights or right
+to claim endorsement by the rights holders are granted.
+
+2. Noncommercial use
+
+Subject to these terms, the rights holders permit you to view, run, copy,
+study, modify and share the covered materials solely for noncommercial
+purposes. When sharing original or modified versions, include this license
+in full, retain existing rights notices and identify any changes you made.
+
+3. No commercial use
+
+This license does not permit use of any part of the project for commercial
+advantage or compensation. This restriction applies equally to modified
+versions, derivative works and products or services incorporating the
+project. Prohibited uses include sale, rental, paid performances, commercial
+showroom operations or marketing displays, implementation or delivery for
+clients, paid hosting, paid online services and features of commercial
+products. Commercial use remains prohibited even if no separate fee is
+charged for the software.
+
+4. Reserved rights
+
+All rights not expressly granted are reserved. Your rights under this
+license terminate automatically if you breach these conditions. This
+license does not limit rights that applicable law allows you to exercise
+without permission or the rights to view and fork repositories on GitHub
+under its terms of service.
+
+5. Disclaimer
+
+To the extent permitted by applicable law, the project is provided as is,
+without warranties. You are responsible for verifying equipment settings,
+site conditions and operating permissions. The rights holders are not liable
+for losses arising from use of the project except where mandatory law
+provides otherwise.
+
+The Chinese text prevails in case of discrepancies between the two versions.

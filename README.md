@@ -2,6 +2,9 @@
 
 # UMX 展厅灯光编程工作台
 
+**[仅限非商业使用 · Noncommercial use only](LICENSE)**<br>
+原版和改版均禁止商用，包括商业展厅、收费演出、客户交付和付费服务。非商业分享须附上完整许可并注明修改。
+
 上传一首歌，AI 会为展厅的 **29 块灯膜和 20 盏固定筒灯** 编写一套贯穿全曲的灯光程序。你可以听着原曲看预览，停在任意一拍，逐灯查看颜色和亮度，也可以直接阅读整场演出的 GLSL 源码。
 
 [整曲编程](docs/whole-song.md)  ·   [灯膜布置](context/topology_map_preview.png)  ·   [现场播放](docs/xschedule.md)  ·   [开发运维](docs/operations.md)
